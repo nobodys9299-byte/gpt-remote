@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - 'codex/**'
   workflow_dispatch:
 
 permissions:
@@ -85,6 +86,7 @@ jobs:
             dist/GptRemotePC.exe
 
   release:
+    if: github.ref == 'refs/heads/main'
     needs: [build-apk, build-pc-exe]
     runs-on: ubuntu-latest
 
