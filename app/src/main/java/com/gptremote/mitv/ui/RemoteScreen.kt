@@ -2073,17 +2073,10 @@ private fun GradientSlider(
             onValueChangeFinished = onValueChangeFinished,
             valueRange = valueRange,
             colors = SliderDefaults.colors(
-                thumbColor = Color.White,
+                thumbColor = thumbColor,
                 activeTrackColor = Color.Transparent,
                 inactiveTrackColor = Color.Transparent
             )
-        )
-        Box(
-            modifier = Modifier
-                .size(18.dp)
-                .clip(CircleShape)
-                .background(thumbColor)
-                .border(3.dp, Color.White, CircleShape)
         )
     }
 }
