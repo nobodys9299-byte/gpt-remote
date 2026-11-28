@@ -792,7 +792,7 @@ class RemoteRepository(context: Context) {
         return tuyaCloudClient.syncBulbs().fold(
             onSuccess = { list ->
                 statusBanner.value = "Synced ${list.size} Tuya bulb(s) with LocalKeys!"
-                smartBulbClient.scanBulbs()
+                smartBulbClient.discoverBulbs()
                 Result.success(list.size)
             },
             onFailure = { err ->
