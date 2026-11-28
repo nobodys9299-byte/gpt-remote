@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import com.gptremote.mitv.data.RemoteRepository
 import com.gptremote.mitv.haptic.HapticStrength
 import com.gptremote.mitv.model.ActiveSessionItem
@@ -22,6 +23,7 @@ import com.gptremote.mitv.wifi.DiscoveredSmartBulb
 import com.gptremote.mitv.wifi.HostedMediaItem
 import com.gptremote.mitv.wifi.SmartTvProtocol
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 class RemoteViewModel(application: Application) : AndroidViewModel(application) {
 
