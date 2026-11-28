@@ -403,6 +403,9 @@ class TvCompanionService : Service() {
                     writeJsonResponse(out, 401, JSONObject().put("error", "unauthorized").toString())
                     return
                 }
+                if (needsAuth) {
+                    TvCompanionState.update { it.copy(connectedPhone = sock.inetAddress.hostAddress ?: it.connectedPhone) }
+                }
 
                 when {
                     method == "GET" && path == "/status" -> {
