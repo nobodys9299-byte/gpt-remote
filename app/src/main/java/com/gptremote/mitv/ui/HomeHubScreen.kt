@@ -116,7 +116,8 @@ fun HomeHubScreen(
     onRequestHostQr: () -> Unit = {},
     onSignInGoogleHome: () -> Unit = {},
     onRefreshGoogleHome: () -> Unit = {},
-    onDisconnectGoogleHome: () -> Unit = {}
+    onDisconnectGoogleHome: () -> Unit = {},
+    onSyncTuya: ((clientId: String, clientSecret: String, endpoint: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -237,6 +238,13 @@ fun HomeHubScreen(
             onSignInGoogleHome = onSignInGoogleHome,
             onRefreshGoogleHome = onRefreshGoogleHome,
             onDisconnectGoogleHome = onDisconnectGoogleHome,
+            tuyaStatus = uiState.tuyaStatus,
+            tuyaIsSyncing = uiState.tuyaIsSyncing,
+            tuyaClientId = uiState.tuyaClientId,
+            tuyaClientSecret = uiState.tuyaClientSecret,
+            tuyaEndpoint = uiState.tuyaEndpoint,
+            tuyaSyncedCount = uiState.tuyaSyncedCount,
+            onSyncTuya = onSyncTuya,
             onDismiss = { showSettings = false }
         )
     }
