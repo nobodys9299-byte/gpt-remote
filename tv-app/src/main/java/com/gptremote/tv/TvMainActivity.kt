@@ -132,9 +132,56 @@ class TvMainActivity : ComponentActivity() {
                     uiState = uiState,
                     onOpenFile = ::openReceivedFile,
                     onSendFilesToPc = ::sendTvFilesToPc,
+                    onSendFilesToPhone = ::sendTvFilesToPhone,
                 )
             }
         }
+    }
+
+    private fun sendTvFilesToPhone(files: List<TvReceivedFile>) {
+        val phoneHost = TvCompanionState.uiState.value.connectedPhone?.trim().orEmpty()
+        if (phoneHost.isBlank()) {
+            Toast.makeText(this, "Connect GPT Remote to this TV first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (files.isEmpty()) {
+            Toast.makeText(this, "There are no TV files to send", Toast.LENGTH_SHORT).show()
+            return
+        }
+        Thread {
+            try {
+                var sentCount = 0
+                files.forEach { item ->
+                    val file = File(item.absolutePath)
+                    if (!file.isFile) return@forEach
+                    val encodedName = URLEncoder.encode(file.name, "UTF-8")
+                    val connection = (URL("http://$phoneHost:58770/upload?name=$encodedName").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 5000
+                        readTimeout = 3_600_000
+                        doOutput = true
+                        setFixedLengthStreamingMode(file.length())
+                        setRequestProperty("X-Filename", encodedName)
+                        setRequestProperty("Connection", "close")
+                    }
+                    file.inputStream().buffered().use { input ->
+                        connection.outputStream.buffered().use { output -> input.copyTo(output, 128 * 1024) }
+                    }
+                    val code = connection.responseCode
+                    if (code !in 200..299) throw IllegalStateException("GPT Remote returned HTTP $code")
+                    connection.inputStream.bufferedReader().use { it.readText() }
+                    connection.disconnect()
+                    sentCount++
+                }
+                runOnUiThread {
+                    Toast.makeText(this, "Sent $sentCount file(s) to GPT Remote", Toast.LENGTH_LONG).show()
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Could not send files to phone: ${error.message ?: "check the phone connection"}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
     }
 
     private fun sendTvFilesToPc(host: String, files: List<TvReceivedFile>) {
@@ -240,6 +287,7 @@ private fun TvDashboardScreen(
     uiState: TvCompanionUiState,
     onOpenFile: (TvReceivedFile) -> Unit,
     onSendFilesToPc: (String, List<TvReceivedFile>) -> Unit,
+    onSendFilesToPhone: (List<TvReceivedFile>) -> Unit,
 ) {
     var showQr by remember { mutableStateOf(true) }
     var pcHost by remember { mutableStateOf("") }
@@ -616,6 +664,13 @@ private fun TvDashboardScreen(
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0EA5E9)),
                             ) {
                                 Text("Send to PC")
+                            }
+                            OutlinedButton(
+                                onClick = { onSendFilesToPhone(uiState.receivedFiles) },
+                                enabled = uiState.connectedPhone != null && uiState.receivedFiles.isNotEmpty(),
+                                border = BorderStroke(1.dp, Color(0xFF22D3EE)),
+                            ) {
+                                Text("Send to phone", color = Color(0xFF22D3EE))
                             }
                         }
                         Row(
