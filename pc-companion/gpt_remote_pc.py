@@ -10,6 +10,7 @@ Provides:
 """
 
 import ctypes
+import http.client
 import http.server
 import io
 import json
@@ -24,12 +25,14 @@ import sys
 import threading
 import time
 import urllib.parse
+import urllib.request
 import webbrowser
 
 TCP_PORT = 58765
 UDP_DISCOVERY_PORT = 58766
 SCREEN_PORT = 58767
 FILE_HTTP_PORT = 58768
+TV_HTTP_PORT = 58768
 DISCOVER_MAGIC = b"GPT_REMOTE_DISCOVER_V1"
 
 
@@ -2290,10 +2293,188 @@ def run_windows_desktop_app(
             state.update_transfer("Ready for Phone", saved, total_sz, total_sz, False, spd)
         refresh_files()
 
+    def open_tv_transfer():
+        win = tk.Toplevel(root)
+        win.title("Direct PC ↔ TV File Share")
+        win.geometry("620x480")
+        win.minsize(540, 380)
+        win.configure(bg=BG)
+
+        tk.Label(win, text="Connect to GPT Remote TV", bg=BG, fg=TXT, font=("Segoe UI", 16, "bold")).pack(anchor="w", padx=18, pady=(16, 4))
+        tk.Label(win, text="Use the TV Wi-Fi IP and Pair Code shown on its screen. Both devices must be on the same network.", bg=BG, fg=SUB, font=("Segoe UI", 9), wraplength=580, justify="left").pack(anchor="w", padx=18, pady=(0, 12))
+
+        form = tk.Frame(win, bg=BG)
+        form.pack(fill="x", padx=18)
+        host_var = tk.StringVar()
+        code_var = tk.StringVar()
+        tk.Label(form, text="TV IP", bg=BG, fg=SUB, font=("Segoe UI", 9, "bold")).grid(row=0, column=0, sticky="w")
+        host_entry = tk.Entry(form, textvariable=host_var, bg=ELEV, fg=TXT, insertbackground=TXT, relief="flat", font=("Segoe UI", 11))
+        host_entry.grid(row=1, column=0, sticky="ew", padx=(0, 10), ipady=7)
+        tk.Label(form, text="Pair Code", bg=BG, fg=SUB, font=("Segoe UI", 9, "bold")).grid(row=0, column=1, sticky="w")
+        code_entry = tk.Entry(form, textvariable=code_var, bg=ELEV, fg=TXT, insertbackground=TXT, relief="flat", font=("Segoe UI", 11), show="•")
+        code_entry.grid(row=1, column=1, sticky="ew", ipady=7)
+        form.columnconfigure(0, weight=1)
+        form.columnconfigure(1, weight=1)
+
+        action_row = tk.Frame(win, bg=BG)
+        action_row.pack(fill="x", padx=18, pady=(10, 8))
+        status_var = tk.StringVar(value="Enter the TV details, then connect.")
+        status_lbl = tk.Label(win, textvariable=status_var, bg=BG, fg=BLUE, font=("Segoe UI", 9), anchor="w")
+        status_lbl.pack(fill="x", padx=18, pady=(0, 8))
+
+        list_wrap = tk.Frame(win, bg=ELEV, highlightbackground=BORDER, highlightthickness=1)
+        list_wrap.pack(fill="both", expand=True, padx=18, pady=(0, 18))
+        files_list = tk.Listbox(list_wrap, bg=ELEV, fg=TXT, selectbackground=ORANGE, relief="flat", font=("Segoe UI", 10), activestyle="none")
+        files_list.pack(fill="both", expand=True, padx=8, pady=8)
+        tv_files: list[dict] = []
+
+        def set_status(message: str, color: str = BLUE):
+            try:
+                root.after(0, lambda m=message, c=color: status_var.set(m) if win.winfo_exists() else None)
+            except Exception:
+                pass
+
+        def connection_details():
+            host = host_var.get().strip().replace("http://", "").replace("https://", "").split("/")[0]
+            token = code_var.get().strip()
+            if not host or not token:
+                messagebox.showwarning("Connect to TV", "Enter the TV IP and Pair Code.", parent=win)
+                return None
+            return host, token
+
+        def load_tv_files(host: str, token: str):
+            request = urllib.request.Request(
+                f"http://{host}:{TV_HTTP_PORT}/files",
+                headers={"X-Auth-Token": token},
+            )
+            with urllib.request.urlopen(request, timeout=8) as response:
+                return json.loads(response.read().decode("utf-8")).get("files", [])
+
+        def show_tv_files(rows: list[dict]):
+            if not win.winfo_exists():
+                return
+            tv_files[:] = rows
+            files_list.delete(0, "end")
+            for item in rows:
+                size = format_size_short(int(item.get("size", 0) or 0))
+                files_list.insert("end", f"{item.get('name', 'file')}    •    {size}")
+            status_var.set(f"Connected to TV • {len(rows)} file(s) available")
+
+        def refresh_tv_files():
+            details = connection_details()
+            if not details:
+                return
+            host, token = details
+            status_var.set("Connecting to TV…")
+            def worker():
+                try:
+                    rows = load_tv_files(host, token)
+                    root.after(0, lambda r=rows: show_tv_files(r))
+                except Exception as exc:
+                    set_status(f"Could not connect: {exc}", "#F87171")
+            threading.Thread(target=worker, daemon=True).start()
+
+        def send_files_to_tv():
+            details = connection_details()
+            if not details:
+                return
+            host, token = details
+            picked = filedialog.askopenfilenames(parent=win, title="Select files to send to TV")
+            if not picked:
+                return
+            status_var.set(f"Sending {len(picked)} file(s) to TV…")
+            def worker():
+                try:
+                    for file_path in picked:
+                        name = os.path.basename(file_path)
+                        size = os.path.getsize(file_path)
+                        encoded_name = urllib.parse.quote(name, safe="")
+                        session = f"pc_{int(time.time() * 1000)}"
+                        target = f"/upload?name={encoded_name}&session={session}&offset=0&total={size}"
+                        conn = http.client.HTTPConnection(host, TV_HTTP_PORT, timeout=30)
+                        conn.putrequest("POST", target)
+                        conn.putheader("X-Auth-Token", token)
+                        conn.putheader("X-Filename", encoded_name)
+                        conn.putheader("Content-Length", str(size))
+                        conn.putheader("Connection", "close")
+                        conn.endheaders()
+                        sent = 0
+                        started = time.monotonic()
+                        with open(file_path, "rb") as source:
+                            while True:
+                                chunk = source.read(256 * 1024)
+                                if not chunk:
+                                    break
+                                conn.send(chunk)
+                                sent += len(chunk)
+                                if time.monotonic() - started > 0.25:
+                                    state.update_transfer("Sending to TV", name, sent, size, True, sent / max(0.001, time.monotonic() - started))
+                        response = conn.getresponse()
+                        body = response.read()
+                        conn.close()
+                        if response.status not in range(200, 300):
+                            raise RuntimeError(f"{name}: TV returned HTTP {response.status}")
+                        state.update_transfer("Sent to TV", name, size, size, False, size / max(0.001, time.monotonic() - started))
+                    set_status(f"Sent {len(picked)} file(s) to TV.", GREEN)
+                    rows = load_tv_files(host, token)
+                    root.after(0, lambda r=rows: show_tv_files(r))
+                except Exception as exc:
+                    set_status(f"Transfer failed: {exc}", "#F87171")
+            threading.Thread(target=worker, daemon=True).start()
+
+        def download_from_tv():
+            details = connection_details()
+            if not details:
+                return
+            selection = files_list.curselection()
+            if not selection:
+                messagebox.showinfo("Download from TV", "Select a TV file first.", parent=win)
+                return
+            host, token = details
+            names = [str(tv_files[index].get("name", "")) for index in selection if index < len(tv_files)]
+            def worker():
+                try:
+                    os.makedirs(state.shared_dir, exist_ok=True)
+                    for name in names:
+                        encoded_name = urllib.parse.quote(name, safe="")
+                        request = urllib.request.Request(
+                            f"http://{host}:{TV_HTTP_PORT}/download?name={encoded_name}",
+                            headers={"X-Auth-Token": token},
+                        )
+                        destination = unique_target_path(state.shared_dir, sanitize_filename(name))
+                        with urllib.request.urlopen(request, timeout=30) as response, open(destination, "wb") as output:
+                            shutil.copyfileobj(response, output, length=256 * 1024)
+                    set_status(f"Saved {len(names)} file(s) from TV to {state.shared_dir}.", GREEN)
+                    root.after(0, refresh_files)
+                    rows = load_tv_files(host, token)
+                    root.after(0, lambda r=rows: show_tv_files(r))
+                except Exception as exc:
+                    set_status(f"Download failed: {exc}", "#F87171")
+            threading.Thread(target=worker, daemon=True).start()
+
+        tk.Button(action_row, text="Connect / Refresh", command=refresh_tv_files, bg=ELEV, fg=TXT, relief="flat", font=("Segoe UI", 9, "bold"), padx=10, pady=6, cursor="hand2").pack(side="left", padx=(0, 8))
+        tk.Button(action_row, text="Send files to TV", command=send_files_to_tv, bg=ORANGE, fg="#FFFFFF", relief="flat", font=("Segoe UI", 9, "bold"), padx=10, pady=6, cursor="hand2").pack(side="left", padx=(0, 8))
+        tk.Button(action_row, text="Download selected", command=download_from_tv, bg=ELEV, fg=BLUE, relief="flat", font=("Segoe UI", 9, "bold"), padx=10, pady=6, cursor="hand2").pack(side="left")
+        host_entry.focus_set()
+
     def open_shared_folder():
         os.makedirs(state.shared_dir, exist_ok=True)
         os.startfile(state.shared_dir)
 
+    tk.Button(
+        btn_row,
+        text="Connect TV",
+        command=open_tv_transfer,
+        bg=ELEV,
+        fg=BLUE,
+        activebackground=BORDER,
+        activeforeground=TXT,
+        relief="flat",
+        font=("Segoe UI", 9, "bold"),
+        padx=10,
+        pady=5,
+        cursor="hand2",
+    ).pack(side="left", padx=(0, 7))
     tk.Button(
         btn_row,
         text="+ Share File",
