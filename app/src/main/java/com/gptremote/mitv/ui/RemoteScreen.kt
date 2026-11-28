@@ -1711,388 +1711,373 @@ private fun SmartBulbRemoteBody(
     onTogglePower: () -> Unit,
     onBulbAction: (power: Boolean?, brightness: Int?, rgb: Triple<Int, Int, Int>?, tempKelvin: Int?, irAction: String?) -> Unit
 ) {
-    var modeTab by remember { mutableIntStateOf(0) } // 0 = RGB Colors, 1 = Warm to Cool White
-    var brightness by remember { mutableFloatStateOf(100f) }
-    var tempKelvin by remember { mutableFloatStateOf(3500f) }
-    var activeColor by remember { mutableStateOf(Color(0xFFFFA88C)) }
+    var modeTab by remember { mutableIntStateOf(0) }
+    var brightness by remember { mutableFloatStateOf(85f) }
+    var hue by remember { mutableFloatStateOf(285f) }
+    var saturation by remember { mutableFloatStateOf(0.85f) }
+    var tempKelvin by remember { mutableFloatStateOf(3840f) }
     var activeScene by remember { mutableStateOf("") }
+    var timerMinutes by remember { mutableIntStateOf(0) }
+    var timerSecondsLeft by remember { mutableIntStateOf(0) }
+    var showTimerMenu by remember { mutableStateOf(false) }
 
-    val presetSwatches = listOf(
-        Triple(255, 179, 71) to "bulb_amber",
-        Triple(255, 255, 255) to "bulb_white",
-        Triple(255, 140, 0) to "bulb_amber",
-        Triple(255, 46, 67) to "bulb_red",
-        Triple(255, 204, 0) to "bulb_warm",
-        Triple(16, 216, 105) to "bulb_green",
-        Triple(0, 217, 255) to "bulb_cool",
-        Triple(37, 99, 235) to "bulb_blue",
-        Triple(168, 85, 247) to "bulb_purple",
-        Triple(244, 0, 89) to "bulb_red",
-        Triple(255, 168, 140) to "bulb_warm",
-        Triple(167, 243, 208) to "bulb_cool"
+    val accent = Color(0xFFD34BFA)
+    val warm = Color(0xFFF2C38D)
+    val hueColor = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, 1f, 1f)))
+    val selectedColor = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, saturation, 1f)))
+    val whiteColor = when {
+        tempKelvin < 3200f -> Color(0xFFFFC47D)
+        tempKelvin < 4800f -> Color(0xFFFFF0D6)
+        else -> Color(0xFFC7E4FF)
+    }
+    val controlColor = if (modeTab == 0) accent else warm
+    val hueGradient = remember {
+        Brush.horizontalGradient((0..12).map { index ->
+            Color(android.graphics.Color.HSVToColor(floatArrayOf(index * 30f, 1f, 1f)))
+        })
+    }
+    val swatches = listOf(
+        Triple(255, 35, 35), Triple(255, 112, 18), Triple(255, 197, 20), Triple(31, 220, 74),
+        Triple(0, 211, 195), Triple(17, 115, 255), Triple(133, 30, 245), Triple(238, 34, 153)
+    )
+    val scenes = listOf(
+        Triple("Reading", Icons.Rounded.WbSunny, Color(0xFFFFD08A)),
+        Triple("Focus", Icons.Rounded.Search, Color(0xFFB8D7FF)),
+        Triple("Relax", Icons.Rounded.LocalCafe, Color(0xFFFFB45C)),
+        Triple("Night", Icons.Rounded.NightsStay, Color(0xFFFFB454)),
+        Triple("Sunset", Icons.Rounded.Air, Color(0xFFFF7043)),
+        Triple("Party", Icons.Rounded.AutoAwesome, accent)
     )
 
-    val whiteDisplayColor = remember(tempKelvin) {
-        when {
-            tempKelvin < 3200f -> Color(0xFFFFCF86)
-            tempKelvin < 4800f -> Color(0xFFFFF4DE)
-            else -> Color(0xFFBAE6FD)
+    LaunchedEffect(timerMinutes) {
+        timerSecondsLeft = timerMinutes * 60
+        while (timerSecondsLeft > 0 && timerMinutes > 0) {
+            kotlinx.coroutines.delay(1000L)
+            timerSecondsLeft -= 1
+        }
+        if (timerMinutes > 0 && timerSecondsLeft <= 0) {
+            timerMinutes = 0
+            onBulbAction(false, null, null, null, "power_off")
         }
     }
-    val orbColor = if (!isPowerOn) TextSecondary else if (modeTab == 0) activeColor else whiteDisplayColor
-    val amberAccent = Color(0xFFF59E0B)
 
-    // Interactive Glowing Bulb Orb
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        contentAlignment = Alignment.Center
+    fun sendColor() {
+        val rgb = Triple(
+            (selectedColor.red * 255).roundToInt().coerceIn(0, 255),
+            (selectedColor.green * 255).roundToInt().coerceIn(0, 255),
+            (selectedColor.blue * 255).roundToInt().coerceIn(0, 255)
+        )
+        val ir = when {
+            hue < 25f || hue >= 345f -> "bulb_red"
+            hue < 55f -> "bulb_amber"
+            hue < 95f -> "bulb_warm"
+            hue < 165f -> "bulb_green"
+            hue < 205f -> "bulb_cool"
+            hue < 255f -> "bulb_blue"
+            hue < 295f -> "bulb_purple"
+            else -> "bulb_red"
+        }
+        onBulbAction(true, null, rgb, null, ir)
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(182.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            if (isPowerOn) orbColor.copy(alpha = 0.30f) else Color.Transparent,
-                            Color.Transparent
-                        )
-                    )
-                ),
-            contentAlignment = Alignment.Center
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Box(
-                modifier = Modifier
-                    .size(144.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(
-                                if (isPowerOn) orbColor.copy(alpha = 0.22f) else RemoteSurface,
-                                Color(0xFF1A1D24)
-                            )
-                        )
-                    )
-                    .border(
-                        width = 3.dp,
-                        color = if (isPowerOn) orbColor else RemoteBorder,
-                        shape = CircleShape
-                    )
-                    .clickable(onClick = onTogglePower),
-                contentAlignment = Alignment.Center
-            ) {
+            Text("Light controls", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            FilledTonalIconButton(onClick = onTogglePower) {
                 Icon(
-                    imageVector = Icons.Rounded.Lightbulb,
-                    contentDescription = "Toggle Bulb Power",
-                    tint = if (isPowerOn) orbColor else TextSecondary.copy(alpha = 0.55f),
-                    modifier = Modifier
-                        .padding(bottom = 14.dp)
-                        .size(52.dp)
+                    Icons.Rounded.PowerSettingsNew,
+                    contentDescription = if (isPowerOn) "Turn bulb off" else "Turn bulb on",
+                    tint = if (isPowerOn) ConnectedGreen else TextSecondary
                 )
-                Box(
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(32.dp))
+                .background(RemoteSurfaceElevated)
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf("Colour", "White").forEachIndexed { index, label ->
+                val selected = modeTab == index
+                val selectedTint = if (index == 0) accent else warm
+                Row(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 14.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x9912151C))
-                        .padding(horizontal = 12.dp, vertical = 3.dp)
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(if (selected) selectedTint else Color.Transparent)
+                        .clickable { modeTab = index },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Icon(
+                        if (index == 0) Icons.Rounded.Palette else Icons.Rounded.WbSunny,
+                        contentDescription = null,
+                        tint = if (selected) Color(0xFF21152A) else TextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (isPowerOn) "${brightness.roundToInt()}%  •  ON" else "OFF",
-                        color = TextPrimary,
-                        fontSize = 11.sp,
+                        label,
+                        color = if (selected) Color(0xFF21152A) else TextSecondary,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
             }
         }
-    }
 
-    // Dual Mode Toggle: RGB Colors | Warm to Cool White
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(RemoteSurfaceElevated)
-            .border(1.dp, RemoteBorder, RoundedCornerShape(16.dp))
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        val rgbSelected = modeTab == 0
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .height(38.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (rgbSelected) Color(0xFF2563EB) else Color.Transparent)
-                .clickable { modeTab = 0 },
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Palette,
-                contentDescription = null,
-                tint = if (rgbSelected) Color.White else TextSecondary,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = "RGB Colors",
-                color = if (rgbSelected) Color.White else TextSecondary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
-            )
-        }
-
-        val whiteSelected = modeTab == 1
-        Row(
-            modifier = Modifier
-                .weight(1.1f)
-                .height(38.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (whiteSelected) Color(0xFF2563EB) else Color.Transparent)
-                .clickable { modeTab = 1 },
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.WbSunny,
-                contentDescription = null,
-                tint = if (whiteSelected) Color.White else TextSecondary,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = "Warm to Cool White",
-                color = if (whiteSelected) Color.White else TextSecondary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
-            )
-        }
-    }
-
-    // Brightness Slider Card
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(RemoteSurfaceElevated)
-            .border(1.dp, RemoteBorder, RoundedCornerShape(18.dp))
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(Icons.Rounded.WbSunny, contentDescription = null, tint = amberAccent, modifier = Modifier.size(18.dp))
-                Text("Brightness", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            }
-            Text("${brightness.roundToInt()}%", color = amberAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-        }
-        Slider(
-            value = brightness,
-            onValueChange = { brightness = it },
-            onValueChangeFinished = {
-                val lvl = brightness.roundToInt().coerceIn(10, 100)
-                onBulbAction(true, lvl, null, null, if (lvl >= 50) "bright_up" else "bright_down")
-            },
-            valueRange = 10f..100f,
-            colors = SliderDefaults.colors(
-                thumbColor = amberAccent,
-                activeTrackColor = amberAccent,
-                inactiveTrackColor = Color(0xFF2D3342)
-            )
-        )
-    }
-
-    if (modeTab == 0) {
-        // Color Presets (2 x 6 rounded squircles)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Color Presets", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Text("16M Colors", color = TextSecondary, fontSize = 11.sp)
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            presetSwatches.chunked(6).forEach { row ->
+        if (modeTab == 0) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SliderHeading("HUE", "${hue.roundToInt()}°")
+                GradientSlider(
+                    value = hue,
+                    onValueChange = { hue = it; activeScene = "" },
+                    onValueChangeFinished = { sendColor() },
+                    valueRange = 0f..360f,
+                    gradient = hueGradient,
+                    thumbColor = hueColor
+                )
+                SliderHeading("SATURATION", "${(saturation * 100).roundToInt()}%")
+                GradientSlider(
+                    value = saturation,
+                    onValueChange = { saturation = it; activeScene = "" },
+                    onValueChangeFinished = { sendColor() },
+                    valueRange = 0f..1f,
+                    gradient = Brush.horizontalGradient(listOf(Color.White, hueColor)),
+                    thumbColor = selectedColor
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    row.forEach { (rgb, irKey) ->
-                        val swatch = Color(rgb.first, rgb.second, rgb.third)
-                        val selected = activeColor == swatch && activeScene.isEmpty()
+                    swatches.forEach { rgb ->
+                        val swatch = Color(android.graphics.Color.rgb(rgb.first, rgb.second, rgb.third))
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(42.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .padding(horizontal = 3.dp)
+                                .size(34.dp)
+                                .clip(CircleShape)
                                 .background(swatch)
                                 .border(
-                                    width = if (selected) 2.5.dp else 1.dp,
-                                    color = if (selected) Color.White else RemoteBorder.copy(alpha = 0.5f),
-                                    shape = RoundedCornerShape(14.dp)
+                                    width = if (selectedColor == swatch) 3.dp else 1.dp,
+                                    color = if (selectedColor == swatch) Color.White else RemoteBorder,
+                                    shape = CircleShape
                                 )
                                 .clickable {
-                                    activeColor = swatch
+                                    val hsv = FloatArray(3)
+                                    android.graphics.Color.colorToHSV(android.graphics.Color.rgb(rgb.first, rgb.second, rgb.third), hsv)
+                                    hue = hsv[0]
+                                    saturation = hsv[1]
                                     activeScene = ""
-                                    onBulbAction(true, null, rgb, null, irKey)
+                                    onBulbAction(true, null, rgb, null, null)
                                 }
                         )
                     }
                 }
             }
-        }
-    } else {
-        // Warm to Cool White Kelvin Controls
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(RemoteSurfaceElevated)
-                .border(1.dp, RemoteBorder, RoundedCornerShape(18.dp))
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Color Temperature", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                Text("${tempKelvin.roundToInt()}K", color = whiteDisplayColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SliderHeading("TEMPERATURE", "${tempKelvin.roundToInt()} K")
+                GradientSlider(
+                    value = tempKelvin,
+                    onValueChange = { tempKelvin = it; activeScene = "" },
+                    onValueChangeFinished = {
+                        val kelvin = tempKelvin.roundToInt().coerceIn(2200, 6500)
+                        onBulbAction(true, null, null, kelvin, if (kelvin >= 4500) "bulb_cool" else "bulb_warm")
+                    },
+                    valueRange = 2200f..6500f,
+                    gradient = Brush.horizontalGradient(listOf(Color(0xFFFFB45C), Color(0xFFFFF0D6), Color(0xFFB7D8FF))),
+                    thumbColor = whiteColor
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Warm", color = TextSecondary, fontSize = 13.sp)
+                    Text("Cool", color = TextSecondary, fontSize = 13.sp)
+                }
             }
-            Box(
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SliderHeading("BRIGHTNESS", "${brightness.roundToInt()}%")
+            GradientSlider(
+                value = brightness,
+                onValueChange = { brightness = it; activeScene = "" },
+                onValueChangeFinished = {
+                    val level = brightness.roundToInt().coerceIn(10, 100)
+                    onBulbAction(true, level, null, null, if (level >= 50) "bright_up" else "bright_down")
+                },
+                valueRange = 10f..100f,
+                gradient = Brush.horizontalGradient(listOf(controlColor.copy(alpha = 0.2f), controlColor)),
+                thumbColor = controlColor
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("SCENES", color = TextSecondary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            scenes.chunked(3).forEach { rowScenes ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    rowScenes.forEach { (label, icon, tint) ->
+                        val selected = activeScene == label
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(54.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (selected) tint.copy(alpha = 0.18f) else RemoteSurfaceElevated)
+                                .border(1.dp, if (selected) tint else RemoteBorder, RoundedCornerShape(18.dp))
+                                .clickable {
+                                    activeScene = label
+                                    when (label) {
+                                        "Reading" -> {
+                                            modeTab = 1; tempKelvin = 4000f; brightness = 85f
+                                            onBulbAction(true, 85, null, 4000, "bulb_white")
+                                        }
+                                        "Focus" -> {
+                                            modeTab = 1; tempKelvin = 5000f; brightness = 100f
+                                            onBulbAction(true, 100, null, 5000, "bulb_white")
+                                        }
+                                        "Relax" -> {
+                                            modeTab = 1; tempKelvin = 2700f; brightness = 65f
+                                            onBulbAction(true, 65, null, 2700, "bulb_warm")
+                                        }
+                                        "Night" -> {
+                                            modeTab = 1; tempKelvin = 2200f; brightness = 15f
+                                            onBulbAction(true, 15, null, 2200, "bright_down")
+                                        }
+                                        "Sunset" -> {
+                                            modeTab = 0; hue = 22f; saturation = 0.8f; brightness = 70f
+                                            onBulbAction(true, 70, Triple(255, 74, 24), null, "bulb_amber")
+                                        }
+                                        else -> {
+                                            modeTab = 0; hue = 285f; saturation = 1f; brightness = 100f
+                                            onBulbAction(true, 100, Triple(192, 68, 255), null, "bulb_purple")
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.width(7.dp))
+                            Text(label, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        Box {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(10.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(Color(0xFFFF9E44), Color(0xFFFFF1D6), Color(0xFF93C5FD))
-                        )
-                    )
-            )
-            Slider(
-                value = tempKelvin,
-                onValueChange = { tempKelvin = it },
-                onValueChangeFinished = {
-                    val k = tempKelvin.roundToInt().coerceIn(2200, 6500)
-                    onBulbAction(true, null, null, k, if (k >= 4500) "bulb_cool" else "bulb_warm")
-                },
-                valueRange = 2200f..6500f,
-                colors = SliderDefaults.colors(
-                    thumbColor = whiteDisplayColor,
-                    activeTrackColor = Color(0xFF2563EB),
-                    inactiveTrackColor = Color(0xFF2D3342)
-                )
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { showTimerMenu = true }
+                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                listOf(2700 to "Warm 2700K", 4000 to "Natural 4000K", 6500 to "Cool 6500K").forEach { (kelvin, label) ->
-                    val chosen = kotlin.math.abs(tempKelvin - kelvin) < 350f
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (chosen) Color(0xFF2563EB).copy(alpha = 0.25f) else RemoteSurface)
-                            .border(1.dp, if (chosen) Color(0xFF2563EB) else RemoteBorder, RoundedCornerShape(12.dp))
-                            .clickable {
-                                tempKelvin = kelvin.toFloat()
-                                activeScene = ""
-                                onBulbAction(true, null, null, kelvin, if (kelvin >= 4500) "bulb_cool" else "bulb_warm")
-                            }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(label, color = if (chosen) TextPrimary else TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                    }
+                Icon(Icons.Rounded.NightsStay, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(24.dp))
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        if (timerSecondsLeft > 0) "Sleep timer • ${timerSecondsLeft / 60}m ${timerSecondsLeft % 60}s"
+                        else "Sleep timer",
+                        color = TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        if (timerMinutes > 0) "Bulb turns off automatically" else "Set a time to turn the bulb off",
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+                Icon(Icons.Rounded.Menu, contentDescription = "Timer options", tint = TextSecondary)
+            }
+            DropdownMenu(expanded = showTimerMenu, onDismissRequest = { showTimerMenu = false }) {
+                listOf(15, 30, 60, 120).forEach { minutes ->
+                    DropdownMenuItem(
+                        text = { Text(if (minutes < 60) "$minutes minutes" else "${minutes / 60} hour${if (minutes > 60) "s" else ""}") },
+                        onClick = {
+                            timerMinutes = minutes
+                            timerSecondsLeft = minutes * 60
+                            showTimerMenu = false
+                        }
+                    )
+                }
+                if (timerMinutes > 0) {
+                    DropdownMenuItem(
+                        text = { Text("Cancel timer") },
+                        onClick = {
+                            timerMinutes = 0
+                            timerSecondsLeft = 0
+                            showTimerMenu = false
+                        }
+                    )
                 }
             }
         }
     }
+}
 
-    // Smart Ambience Scenes (5 rounded cards matching screenshot)
-    Text("Smart Ambience Scenes", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+@Composable
+private fun SliderHeading(label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        data class BulbScene(
-            val label: String,
-            val icon: ImageVector,
-            val tint: Color,
-            val targetBright: Int,
-            val rgb: Triple<Int, Int, Int>?,
-            val kelvin: Int?,
-            val irKey: String
+        Text(label, color = TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Text(value, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun GradientSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
+    valueRange: ClosedFloatingPointRange<Float>,
+    gradient: Brush,
+    thumbColor: Color
+) {
+    Box(contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(CircleShape)
+                .background(gradient)
         )
-        val scenes = listOf(
-            BulbScene("Relax", Icons.Rounded.LocalCafe, Color(0xFFF59E0B), 65, null, 2700, "bulb_warm"),
-            BulbScene("Read", Icons.Rounded.WbSunny, Color(0xFFE2E8F0), 95, null, 4500, "bulb_white"),
-            BulbScene("Night", Icons.Rounded.NightsStay, Color(0xFFFB923C), 15, null, 2200, "bright_down"),
-            BulbScene("Party", Icons.Rounded.AutoAwesome, Color(0xFFA855F7), 100, Triple(192, 68, 255), null, "bulb_purple"),
-            BulbScene("Romance", Icons.Rounded.Favorite, Color(0xFFF43F5E), 45, Triple(255, 72, 118), null, "bulb_red")
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
+            valueRange = valueRange,
+            colors = SliderDefaults.colors(
+                thumbColor = thumbColor,
+                activeTrackColor = Color.Transparent,
+                inactiveTrackColor = Color.Transparent
+            )
         )
-        scenes.forEach { sc ->
-            val selected = activeScene == sc.label
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(if (selected) sc.tint.copy(alpha = 0.16f) else RemoteSurfaceElevated)
-                    .border(
-                        width = if (selected) 1.5.dp else 1.dp,
-                        color = if (selected) sc.tint else RemoteBorder,
-                        shape = RoundedCornerShape(16.dp)
-                    )
-                    .clickable {
-                        activeScene = sc.label
-                        brightness = sc.targetBright.toFloat()
-                        sc.rgb?.let { (r, g, b) ->
-                            modeTab = 0
-                            activeColor = Color(r, g, b)
-                        } ?: sc.kelvin?.let { k ->
-                            modeTab = 1
-                            tempKelvin = k.toFloat()
-                        }
-                        onBulbAction(true, sc.targetBright, sc.rgb, sc.kelvin, sc.irKey)
-                    }
-                    .padding(vertical = 10.dp, horizontal = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(sc.tint.copy(alpha = 0.18f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(sc.icon, contentDescription = sc.label, tint = sc.tint, modifier = Modifier.size(18.dp))
-                }
-                Text(
-                    text = sc.label,
-                    color = TextPrimary,
-                    fontSize = 10.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1
-                )
-            }
-        }
     }
 }
 

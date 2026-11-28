@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Cast
@@ -80,6 +81,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -93,6 +95,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -126,9 +131,103 @@ class TvMainActivity : ComponentActivity() {
                 TvDashboardScreen(
                     uiState = uiState,
                     onOpenFile = ::openReceivedFile,
+                    onSendFilesToPc = ::sendTvFilesToPc,
+                    onSendFilesToPhone = ::sendTvFilesToPhone,
                 )
             }
         }
+    }
+
+    private fun sendTvFilesToPhone(files: List<TvReceivedFile>) {
+        val phoneHost = TvCompanionState.uiState.value.connectedPhone?.trim().orEmpty()
+        if (phoneHost.isBlank()) {
+            Toast.makeText(this, "Connect GPT Remote to this TV first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (files.isEmpty()) {
+            Toast.makeText(this, "There are no TV files to send", Toast.LENGTH_SHORT).show()
+            return
+        }
+        Thread {
+            try {
+                var sentCount = 0
+                files.forEach { item ->
+                    val file = File(item.absolutePath)
+                    if (!file.isFile) return@forEach
+                    val encodedName = URLEncoder.encode(file.name, "UTF-8")
+                    val connection = (URL("http://$phoneHost:58770/upload?name=$encodedName").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 5000
+                        readTimeout = 3_600_000
+                        doOutput = true
+                        setFixedLengthStreamingMode(file.length())
+                        setRequestProperty("X-Filename", encodedName)
+                        setRequestProperty("Connection", "close")
+                    }
+                    file.inputStream().buffered().use { input ->
+                        connection.outputStream.buffered().use { output -> input.copyTo(output, 128 * 1024) }
+                    }
+                    val code = connection.responseCode
+                    if (code !in 200..299) throw IllegalStateException("GPT Remote returned HTTP $code")
+                    connection.inputStream.bufferedReader().use { it.readText() }
+                    connection.disconnect()
+                    sentCount++
+                }
+                runOnUiThread {
+                    Toast.makeText(this, "Sent $sentCount file(s) to GPT Remote", Toast.LENGTH_LONG).show()
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Could not send files to phone: ${error.message ?: "check the phone connection"}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun sendTvFilesToPc(host: String, files: List<TvReceivedFile>) {
+        val cleanHost = host.trim().removePrefix("http://").removePrefix("https://").substringBefore("/")
+        if (cleanHost.isBlank()) {
+            Toast.makeText(this, "Enter the PC Wi-Fi IP address first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (files.isEmpty()) {
+            Toast.makeText(this, "There are no TV files to send", Toast.LENGTH_SHORT).show()
+            return
+        }
+        Thread {
+            try {
+                var sentCount = 0
+                files.forEach { item ->
+                    val file = File(item.absolutePath)
+                    if (!file.isFile) return@forEach
+                    val encodedName = URLEncoder.encode(file.name, "UTF-8")
+                    val connection = (URL("http://$cleanHost:58768/upload?name=$encodedName").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 5000
+                        readTimeout = 3_600_000
+                        doOutput = true
+                        setFixedLengthStreamingMode(file.length())
+                        setRequestProperty("X-Filename", encodedName)
+                        setRequestProperty("Connection", "close")
+                    }
+                    file.inputStream().buffered().use { input ->
+                        connection.outputStream.buffered().use { output -> input.copyTo(output, 128 * 1024) }
+                    }
+                    val code = connection.responseCode
+                    if (code !in 200..299) throw IllegalStateException("PC returned HTTP $code")
+                    connection.inputStream.bufferedReader().use { it.readText() }
+                    connection.disconnect()
+                    sentCount++
+                }
+                runOnUiThread {
+                    Toast.makeText(this, "Sent $sentCount file(s) to PC", Toast.LENGTH_LONG).show()
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Could not send files: ${error.message ?: "check Wi-Fi and PC IP"}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
     }
 
     private fun openReceivedFile(item: TvReceivedFile) {
@@ -187,8 +286,11 @@ class TvMainActivity : ComponentActivity() {
 private fun TvDashboardScreen(
     uiState: TvCompanionUiState,
     onOpenFile: (TvReceivedFile) -> Unit,
+    onSendFilesToPc: (String, List<TvReceivedFile>) -> Unit,
+    onSendFilesToPhone: (List<TvReceivedFile>) -> Unit,
 ) {
     var showQr by remember { mutableStateOf(true) }
+    var pcHost by remember { mutableStateOf("") }
     var castDismissedAt by remember { mutableLongStateOf(0L) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
@@ -534,6 +636,43 @@ private fun TvDashboardScreen(
                             .padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            BasicTextField(
+                                value = pcHost,
+                                onValueChange = { pcHost = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF0B1120))
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                decorationBox = { inner ->
+                                    if (pcHost.isBlank()) {
+                                        Text("PC Wi-Fi IP address", color = Color(0xFF64748B), fontSize = 14.sp)
+                                    }
+                                    inner()
+                                },
+                            )
+                            Button(
+                                onClick = { onSendFilesToPc(pcHost, uiState.receivedFiles) },
+                                enabled = pcHost.isNotBlank() && uiState.receivedFiles.isNotEmpty(),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0EA5E9)),
+                            ) {
+                                Text("Send to PC")
+                            }
+                            OutlinedButton(
+                                onClick = { onSendFilesToPhone(uiState.receivedFiles) },
+                                enabled = uiState.connectedPhone != null && uiState.receivedFiles.isNotEmpty(),
+                                border = BorderStroke(1.dp, Color(0xFF22D3EE)),
+                            ) {
+                                Text("Send to phone", color = Color(0xFF22D3EE))
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,

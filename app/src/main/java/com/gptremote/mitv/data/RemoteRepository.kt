@@ -792,7 +792,7 @@ class RemoteRepository(context: Context) {
         return tuyaCloudClient.syncBulbs().fold(
             onSuccess = { list ->
                 statusBanner.value = "Synced ${list.size} Tuya bulb(s) with LocalKeys!"
-                smartBulbClient.scanBulbs()
+                smartBulbClient.discoverBulbs()
                 Result.success(list.size)
             },
             onFailure = { err ->
@@ -864,6 +864,7 @@ class RemoteRepository(context: Context) {
     }
 
     fun connectWifiPc(device: TvDevice.WifiPc) {
+        phoneShareServer.startHostIfNeeded()
         irActive.value = false
         connectedBrandId.value = selectedBrand.value?.id ?: "pc_windows"
         activeTransport.value = TransportMode.WIFI_PC
@@ -988,6 +989,7 @@ class RemoteRepository(context: Context) {
     }
 
     fun connectTvCompanion(host: String, name: String, token: String) {
+        phoneShareServer.startHostIfNeeded()
         haptics.click()
         connectedBrandId.value = selectedBrand.value?.id ?: "tv_xiaomi"
         wifiPcClient.connectTvCompanion(host, name, token) { msg -> statusBanner.value = msg }

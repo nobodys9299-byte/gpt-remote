@@ -277,16 +277,16 @@ object ProductCatalog {
     }
 
     val tvApps: List<LaunchableApp> = listOf(
-        LaunchableApp("youtube", "YouTube", "YT", Color(0xFFFF0000), tvAppLink = "https://www.youtube.com"),
-        LaunchableApp("netflix", "Netflix", "N", Color(0xFFE50914), tvAppLink = "https://www.netflix.com"),
-        LaunchableApp("prime", "Prime Video", "P", Color(0xFF00A8E1), tvAppLink = "https://app.primevideo.com"),
-        LaunchableApp("hotstar", "Hotstar", "H★", Color(0xFF0F79AF), tvAppLink = "https://www.hotstar.com"),
-        LaunchableApp("sonyliv", "SonyLIV", "LIV", Color(0xFF7C3AED), tvAppLink = "https://www.sonyliv.com"),
-        LaunchableApp("zee5", "ZEE5", "Z5", Color(0xFF9333EA), tvAppLink = "https://www.zee5.com"),
-        LaunchableApp("jiocinema", "JioCinema", "JC", Color(0xFFD9008D), tvAppLink = "https://www.jiocinema.com"),
-        LaunchableApp("spotify", "Spotify", "♫", Color(0xFF1DB954), tvAppLink = "https://open.spotify.com"),
-        LaunchableApp("mxplayer", "MX Player", "MX", Color(0xFF2563EB), tvAppLink = "https://www.mxplayer.in"),
-        LaunchableApp("playstore", "Play Store", "▶", Color(0xFF10B981), tvAppLink = "https://play.google.com/store")
+        LaunchableApp("youtube", "YouTube", "YT", Color(0xFFFF0000), tvAppLink = "com.google.android.youtube.tv"),
+        LaunchableApp("netflix", "Netflix", "N", Color(0xFFE50914), tvAppLink = "com.netflix.ninja"),
+        LaunchableApp("prime", "Prime Video", "P", Color(0xFF00A8E1), tvAppLink = "com.amazon.amazonvideo.livingroom"),
+        LaunchableApp("hotstar", "Hotstar", "H★", Color(0xFF0F79AF), tvAppLink = "com.disneyplus.hotstar"),
+        LaunchableApp("sonyliv", "SonyLIV", "LIV", Color(0xFF7C3AED), tvAppLink = "com.sonyliv"),
+        LaunchableApp("zee5", "ZEE5", "Z5", Color(0xFF9333EA), tvAppLink = "com.graymatrix.did"),
+        LaunchableApp("jiocinema", "JioCinema", "JC", Color(0xFFD9008D), tvAppLink = "com.jio.media.ondemand"),
+        LaunchableApp("spotify", "Spotify", "♫", Color(0xFF1DB954), tvAppLink = "com.spotify.tv.android"),
+        LaunchableApp("mxplayer", "MX Player", "MX", Color(0xFF2563EB), tvAppLink = "com.mxtech.videoplayer.television"),
+        LaunchableApp("playstore", "Play Store", "▶", Color(0xFF10B981), tvAppLink = "com.android.vending")
     )
 
     val pcApps: List<LaunchableApp> = listOf(
