@@ -2293,6 +2293,55 @@ def run_windows_desktop_app(
             state.update_transfer("Ready for Phone", saved, total_sz, total_sz, False, spd)
         refresh_files()
 
+    def send_files_to_phone():
+        clients = sorted(state.active_clients)
+        if not clients:
+            messagebox.showinfo("Send to Phone", "Connect GPT Remote to this PC first. Then try again.")
+            return
+        phone_host = clients[-1].rsplit(":", 1)[0].strip("[]")
+        picked = filedialog.askopenfilenames(title="Select file(s) to send to GPT Remote")
+        if not picked:
+            return
+        def worker():
+            try:
+                for file_path in picked:
+                    name = os.path.basename(file_path)
+                    size = os.path.getsize(file_path)
+                    encoded_name = urllib.parse.quote(name, safe="")
+                    target = f"/upload?name={encoded_name}"
+                    conn = http.client.HTTPConnection(phone_host, 58770, timeout=30)
+                    conn.putrequest("POST", target)
+                    conn.putheader("X-Filename", encoded_name)
+                    conn.putheader("Content-Length", str(size))
+                    conn.putheader("Connection", "close")
+                    conn.endheaders()
+                    sent = 0
+                    started = time.monotonic()
+                    with open(file_path, "rb") as source:
+                        while True:
+                            chunk = source.read(256 * 1024)
+                            if not chunk:
+                                break
+                            conn.send(chunk)
+                            sent += len(chunk)
+                            if time.monotonic() - started > 0.25:
+                                state.update_transfer("Sending to Phone", name, sent, size, True, sent / max(0.001, time.monotonic() - started))
+                    response = conn.getresponse()
+                    body = response.read()
+                    conn.close()
+                    if response.status not in range(200, 300):
+                        detail = body.decode("utf-8", errors="ignore")[:160]
+                        raise RuntimeError(f"{name}: phone returned HTTP {response.status} {detail}")
+                    speed = size / max(0.001, time.monotonic() - started)
+                    state.update_transfer("Sent to Phone", name, size, size, False, speed)
+                    state.record_history("sent", name, size, file_path, speed)
+                root.after(0, refresh_files)
+                root.after(0, lambda: messagebox.showinfo("Send to Phone", f"Sent {len(picked)} file(s) to GPT Remote."))
+            except Exception as exc:
+                state.update_transfer("Failed", os.path.basename(picked[0]), 0, 0, False, 0.0)
+                root.after(0, lambda e=exc: messagebox.showerror("Send to Phone", f"Could not send files: {e}"))
+        threading.Thread(target=worker, daemon=True).start()
+
     def open_tv_transfer():
         win = tk.Toplevel(root)
         win.title("Direct PC ↔ TV File Share")
@@ -2461,6 +2510,20 @@ def run_windows_desktop_app(
         os.makedirs(state.shared_dir, exist_ok=True)
         os.startfile(state.shared_dir)
 
+    tk.Button(
+        btn_row,
+        text="Send to Phone",
+        command=send_files_to_phone,
+        bg=ELEV,
+        fg=GREEN,
+        activebackground=BORDER,
+        activeforeground=TXT,
+        relief="flat",
+        font=("Segoe UI", 9, "bold"),
+        padx=10,
+        pady=5,
+        cursor="hand2",
+    ).pack(side="left", padx=(0, 7))
     tk.Button(
         btn_row,
         text="Connect TV",
