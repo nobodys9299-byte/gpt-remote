@@ -324,8 +324,7 @@ class TvCompanionService : Service() {
                         val tok = json.optString("token")
                         if (tok == pairCode || pairCode.isBlank()) {
                             authenticated = true
-                            val phoneName = json.optString("client_name").ifBlank { remoteAddr }
-                            TvCompanionState.update { it.copy(connectedPhone = phoneName) }
+                            TvCompanionState.update { it.copy(connectedPhone = remoteAddr) }
                             val ack = JSONObject().apply {
                                 put("type", "auth_ok")
                                 put("kind", "tv")
