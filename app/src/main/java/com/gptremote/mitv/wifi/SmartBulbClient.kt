@@ -437,6 +437,9 @@ class SmartBulbClient(
                     BulbProtocol.TUYA_LAN -> {
                         var storedId = target.deviceId.ifBlank { prefs.getString("id_${target.host}", "").orEmpty() }
                         var storedKey = prefs.getString("key_${target.host}", "").orEmpty()
+                        if (storedKey.length != 16 && storedId.isNotBlank()) {
+                            storedKey = prefs.getString("key_$storedId", "").orEmpty()
+                        }
                         // Auto-fill known user key if empty
                         if (storedKey.length != 16 && (target.host == "10.169.6.158" || storedId == "03050620dc4f22af831f")) {
                             storedKey = "7:c)sGgk1;(ve|R1"
