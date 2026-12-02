@@ -1798,7 +1798,6 @@ private fun FanRemoteBody(onAction: (String) -> Unit) {
     )
 }
 
-@Composable
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SmartBulbRemoteBody(

@@ -1025,7 +1025,7 @@ class TvCompanionService : Service() {
     }
 
     private fun renderTvThumbPng(pkg: String, filePath: String): ByteArray? {
-        val bmp: Bitmap? = when {
+        val bmp = (when {
             pkg.isNotEmpty() -> runCatching {
                 val info = packageManager.getApplicationInfo(pkg, 0)
                 val drawable = info.loadIcon(packageManager)
@@ -1057,7 +1057,7 @@ class TvCompanionService : Service() {
                 }
             }.getOrNull()
             else -> null
-        } ?: return null
+        }) ?: return null
         return ByteArrayOutputStream().use { baos ->
             bmp.compress(Bitmap.CompressFormat.PNG, 90, baos)
             baos.toByteArray()
