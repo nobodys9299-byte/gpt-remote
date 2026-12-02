@@ -36,10 +36,10 @@ import androidx.compose.material.icons.rounded.Kitchen
 import androidx.compose.material.icons.rounded.Laptop
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.LocalLaundryService
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PhonelinkSetup
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Router
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Videocam
@@ -114,10 +114,9 @@ fun HomeHubScreen(
     onDisconnectSession: (ActiveSessionItem) -> Unit = { onDisconnect() },
     onScanQrCode: () -> Unit = {},
     onRequestHostQr: () -> Unit = {},
-    onSignInGoogleHome: () -> Unit = {},
-    onRefreshGoogleHome: () -> Unit = {},
-    onDisconnectGoogleHome: () -> Unit = {},
-    onSyncTuya: ((clientId: String, clientSecret: String, endpoint: String) -> Unit)? = null
+    onSyncTuya: ((clientId: String, clientSecret: String, endpoint: String) -> Unit)? = null,
+    onPickDownloadLocation: () -> Unit = {},
+    onResetDownloadLocation: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -231,13 +230,6 @@ fun HomeHubScreen(
             onScanQrCode = onScanQrCode,
             phoneQrPayload = uiState.phoneHostQrUrl,
             onRequestHostQr = onRequestHostQr,
-            googleHomeSignedIn = uiState.googleHomeSignedIn,
-            googleHomeStatus = uiState.googleHomeStatus,
-            googleHomeAccount = uiState.googleHomeAccountEmail,
-            googleHomeDevicesCount = uiState.googleHomeDevicesCount,
-            onSignInGoogleHome = onSignInGoogleHome,
-            onRefreshGoogleHome = onRefreshGoogleHome,
-            onDisconnectGoogleHome = onDisconnectGoogleHome,
             tuyaStatus = uiState.tuyaStatus,
             tuyaIsSyncing = uiState.tuyaIsSyncing,
             tuyaClientId = uiState.tuyaClientId,
@@ -245,6 +237,9 @@ fun HomeHubScreen(
             tuyaEndpoint = uiState.tuyaEndpoint,
             tuyaSyncedCount = uiState.tuyaSyncedCount,
             onSyncTuya = onSyncTuya,
+            downloadLocationLabel = uiState.downloadLocationLabel,
+            onPickDownloadLocation = onPickDownloadLocation,
+            onResetDownloadLocation = onResetDownloadLocation,
             onDismiss = { showSettings = false }
         )
     }
@@ -309,7 +304,7 @@ fun HomeHubScreen(
                         contentColor = accent
                     )
                 ) {
-                    Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                    Icon(Icons.Rounded.Menu, contentDescription = "Menu")
                 }
             }
 

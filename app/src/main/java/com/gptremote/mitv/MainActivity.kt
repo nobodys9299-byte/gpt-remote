@@ -131,11 +131,6 @@ class MainActivity : ComponentActivity() {
         }
 
         super.onCreate(savedInstanceState)
-        runCatching {
-            viewModel.registerActivityResultCaller(this)
-        }.onFailure { err ->
-            Log.w("MainActivity", "Google Home registration skipped: ${err.message}")
-        }
         enableEdgeToEdge()
         handleIncomingIntent(intent)
 
@@ -154,10 +149,10 @@ class MainActivity : ComponentActivity() {
                 var queuedShareAfterQr by remember { mutableStateOf<List<Uri>>(emptyList()) }
                 var isFullscreenMirrorOpen by remember { mutableStateOf(false) }
 
-                val handleQrAndNavigate: (String) -> String = { rawQr ->
-                    val kind = viewModel.connectFromQr(rawQr)
+                val handleQrAndNavigate: (String, Boolean) -> String = { rawQr, stayInPhoneShare ->
+                    val kind = viewModel.connectFromQr(rawQr, stayInPhoneShare)
                     val targetProduct = when (kind) {
-                        "phone" -> ProductType.PHONE_TO_PHONE
+                        "phone", "tv_phone_share" -> ProductType.PHONE_TO_PHONE
                         "tv" -> ProductType.SMART_TV
                         "bulb" -> ProductType.SMART_BULB
                         "pc" -> ProductType.PC_LAPTOP
@@ -238,6 +233,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val pickDownloadFolderLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocumentTree()
+                ) { treeUri ->
+                    if (treeUri != null) {
+                        viewModel.setCustomDownloadLocation(treeUri)
+                    }
+                }
+
                 val openAppsPicker: (FilePickTarget) -> Unit = { target ->
                     appPickerTarget = target
                     if (installedAppsList.isEmpty()) {
@@ -309,7 +312,7 @@ class MainActivity : ComponentActivity() {
                         subtitle = "Scan PC Companion, Android TV App, Phone Share, or Smart Bulb QR",
                         onScanned = { rawQr ->
                             showGlobalQrScanner = false
-                            handleQrAndNavigate(rawQr)
+                            handleQrAndNavigate(rawQr, false)
                         },
                         onDismiss = {
                             showGlobalQrScanner = false
@@ -389,10 +392,9 @@ class MainActivity : ComponentActivity() {
                             onToggleSound = viewModel::setSoundEnabled,
                             onSelectAccentTheme = viewModel::setAccentTheme,
                             onClearBanner = viewModel::clearBanner,
-                            onSignInGoogleHome = { viewModel.signInGoogleHome() },
-                            onRefreshGoogleHome = viewModel::refreshGoogleHomeLights,
-                            onDisconnectGoogleHome = viewModel::disconnectGoogleHome,
-                            onSyncTuya = { id, secret, endpoint -> viewModel.syncTuyaCloud(id, secret, endpoint) }
+                            onSyncTuya = { id, secret, endpoint -> viewModel.syncTuyaCloud(id, secret, endpoint) },
+                            onPickDownloadLocation = { pickDownloadFolderLauncher.launch(null) },
+                            onResetDownloadLocation = viewModel::resetDownloadLocation
                         )
                     }
 
@@ -408,7 +410,9 @@ class MainActivity : ComponentActivity() {
                             },
                             onSelectHapticStrength = viewModel::setHapticStrength,
                             onToggleSound = viewModel::setSoundEnabled,
-                            onSelectAccentTheme = viewModel::setAccentTheme
+                            onSelectAccentTheme = viewModel::setAccentTheme,
+                            onPickDownloadLocation = { pickDownloadFolderLauncher.launch(null) },
+                            onResetDownloadLocation = viewModel::resetDownloadLocation
                         )
                     }
 
@@ -441,15 +445,26 @@ class MainActivity : ComponentActivity() {
                             onConnectManualIp = { host, category ->
                                 viewModel.addAndConnectManualWifi(host, current.brand.name, category)
                             },
-                            onQrScanned = { rawQr ->
-                                handleQrAndNavigate(rawQr)
+                            onQrScanned = { rawQr, stayInPhoneShare ->
+                                handleQrAndNavigate(rawQr, stayInPhoneShare)
                             },
                             onScanBulbs = viewModel::startBulbScan,
                             onSelectBulb = viewModel::selectBulb,
                             onConnectManualBulb = viewModel::connectManualBulb,
-                            onBulbAction = { power, bright, rgb, kelvin, irAction ->
-                                viewModel.setBulbState(power, bright, rgb, kelvin, irAction)
+                            onBulbAction = { power, bright, rgb, kelvin, irAction, silent ->
+                                viewModel.setBulbState(power, bright, rgb, kelvin, irAction, silent)
                             },
+                            onRunBulbScene = viewModel::runBulbScene,
+                            onSetBulbSleepTimer = viewModel::setBulbSleepTimer,
+                            onAddOrUpdateBulbSchedule = viewModel::addOrUpdateBulbSchedule,
+                            onToggleBulbSchedule = viewModel::toggleBulbSchedule,
+                            onDeleteBulbSchedule = viewModel::deleteBulbSchedule,
+                            onMildHaptic = viewModel::triggerMildHaptic,
+                            onPickDownloadLocation = { pickDownloadFolderLauncher.launch(null) },
+                            onResetDownloadLocation = viewModel::resetDownloadLocation,
+                            onBrowseTvStorage = viewModel::browseTvStorage,
+                            onLoadTvInstalledApps = viewModel::loadTvInstalledApps,
+                            onDownloadTvEntries = viewModel::downloadTvEntries,
                             onEnableIr = { viewModel.setIrMode(true) },
                             onSubmitWifiPin = viewModel::submitWifiPin,
                             onDisconnect = viewModel::disconnect,
@@ -570,9 +585,6 @@ class MainActivity : ComponentActivity() {
                                 route = AppRoute.Remote(brand)
                             },
                             onDisconnectSession = viewModel::disconnectSession,
-                            onSignInGoogleHome = { viewModel.signInGoogleHome() },
-                            onRefreshGoogleHome = viewModel::refreshGoogleHomeLights,
-                            onDisconnectGoogleHome = viewModel::disconnectGoogleHome,
                             onSyncTuya = { id, secret, endpoint -> viewModel.syncTuyaCloud(id, secret, endpoint) }
                         )
                     }

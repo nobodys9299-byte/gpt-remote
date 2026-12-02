@@ -975,7 +975,7 @@ class PhoneShareServer(context: Context) {
                 )
                 delay(1200)
                 _transferProgress.value = null
-                onComplete("Saved '$fileName' to Downloads/GptRemote")
+                onComplete("Saved '$fileName' to ${DownloadLocationManager.getDisplayLabel(appContext)}")
             } catch (e: Exception) {
                 runCatching { activeConn?.disconnect() }
                 activeConn = null
@@ -1632,48 +1632,7 @@ class PhoneShareServer(context: Context) {
         fileName: String,
         input: java.io.InputStream,
         onProgress: (Long) -> Unit
-    ): Uri? {
-        val buf = ByteArray(TRANSFER_BUF)
-        var done = 0L
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/GptRemote")
-            }
-            val resolver = appContext.contentResolver
-            val outUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("Could not create Download entry")
-            resolver.openOutputStream(outUri)?.use { out ->
-                while (true) {
-                    val n = input.read(buf)
-                    if (n <= 0) break
-                    out.write(buf, 0, n)
-                    done += n
-                    onProgress(done)
-                }
-            }
-            return outUri
-        } else {
-            @Suppress("DEPRECATION")
-            val dir = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                "GptRemote"
-            ).apply { mkdirs() }
-            val outFile = File(dir, fileName)
-            FileOutputStream(outFile).use { out ->
-                while (true) {
-                    val n = input.read(buf)
-                    if (n <= 0) break
-                    out.write(buf, 0, n)
-                    done += n
-                    onProgress(done)
-                }
-            }
-            return runCatching {
-                FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", outFile)
-            }.getOrNull()
-        }
-    }
+    ): Uri? = DownloadLocationManager.saveStream(appContext, fileName, input, onProgress)
 
     private fun readHttpHeaders(inp: BufferedInputStream): List<String>? {
         val baos = ByteArrayOutputStream()

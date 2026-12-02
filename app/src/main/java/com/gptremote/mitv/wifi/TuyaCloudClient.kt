@@ -28,6 +28,7 @@ class TuyaCloudClient(context: Context) {
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences = appContext.getSharedPreferences("tuya_cloud_prefs", Context.MODE_PRIVATE)
     private val bulbPrefs: SharedPreferences = appContext.getSharedPreferences("smart_bulb_prefs", Context.MODE_PRIVATE)
+    private val smartBulbClientPrefs: SharedPreferences = appContext.getSharedPreferences("gpt_smart_bulbs", Context.MODE_PRIVATE)
 
     companion object {
         const val PREF_CLIENT_ID = "tuya_client_id"
@@ -119,10 +120,16 @@ class TuyaCloudClient(context: Context) {
                 else fetchSingleDeviceDetails(baseUrl, clientId, clientSecret, token, dev.id) ?: dev
             }
 
-            // 4. Save credentials into bulb preferences
+            // 4. Save credentials into bulb preferences (both legacy and SmartBulbClient prefs)
+            val idSet = smartBulbClientPrefs.getStringSet("tuya_known_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
             completeList.forEach { dev ->
                 if (dev.localKey.length == 16) {
+                    idSet.add(dev.id)
                     bulbPrefs.edit().putString("key_${dev.id}", dev.localKey).apply()
+                    smartBulbClientPrefs.edit()
+                        .putString("key_${dev.id}", dev.localKey)
+                        .putString("name_${dev.id}", dev.name)
+                        .apply()
                     dev.ip?.takeIf { it.isNotBlank() }?.let { ip ->
                         bulbPrefs.edit()
                             .putString("id_$ip", dev.id)
@@ -131,6 +138,7 @@ class TuyaCloudClient(context: Context) {
                     }
                 }
             }
+            smartBulbClientPrefs.edit().putStringSet("tuya_known_ids", idSet).apply()
 
             _syncedDevices.value = completeList
             val count = completeList.count { it.localKey.length == 16 }

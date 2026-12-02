@@ -7,10 +7,18 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.media.ThumbnailUtils
+import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.IBinder
+import android.provider.DocumentsContract
+import android.util.Size
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +82,8 @@ data class TvCompanionUiState(
     val qrPayload: String = "",
     val connectedPhone: String? = null,
     val statusText: String = "Starting TV Companion...",
+    val downloadLocationLabel: String = "Downloads/GptRemote",
+    val downloadPath: String = "",
     val transferProgress: TvTransferProgress? = null,
     val receivedFiles: List<TvReceivedFile> = emptyList(),
     val castFrame: Bitmap? = null,
@@ -119,10 +129,82 @@ class TvCompanionService : Service() {
         fun cancelFromTv() {
             instance?.handleCancelFromTv()
         }
+
+        fun getPresetFolders(context: Context): List<Pair<String, File>> {
+            val list = mutableListOf<Pair<String, File>>()
+            runCatching {
+                val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                list += "Downloads/GptRemote" to File(dl, "GptRemote")
+                val mv = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+                list += "Movies/GptRemote" to File(mv, "GptRemote")
+                val docs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+                list += "Documents/GptRemote" to File(docs, "GptRemote")
+            }
+            val appDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "GptRemoteTV")
+            list += "App Storage/GptRemoteTV" to appDir
+            return list
+        }
+
+        fun setCustomFolderPreset(context: Context, dir: File, label: String) {
+            runCatching { if (!dir.exists()) dir.mkdirs() }
+            val prefs = context.getSharedPreferences("gpt_remote_tv", Context.MODE_PRIVATE)
+            prefs.edit()
+                .putString("download_dir_path", dir.absolutePath)
+                .putString("download_dir_label", label)
+                .remove("download_tree_uri")
+                .apply()
+            instance?.applyStoragePreferenceUpdate()
+        }
+
+        fun setCustomFolderUri(context: Context, treeUri: Uri) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            val docId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrDefault("")
+            val label = if (docId.startsWith("primary:")) {
+                docId.removePrefix("primary:").ifBlank { "Internal Storage" }
+            } else {
+                treeUri.lastPathSegment ?: "Selected Folder"
+            }
+            val resolvedFile = if (docId.startsWith("primary:")) {
+                val rel = docId.removePrefix("primary:").trimStart('/')
+                if (rel.isBlank()) Environment.getExternalStorageDirectory()
+                else File(Environment.getExternalStorageDirectory(), rel)
+            } else null
+
+            val prefs = context.getSharedPreferences("gpt_remote_tv", Context.MODE_PRIVATE)
+            val editor = prefs.edit()
+                .putString("download_tree_uri", treeUri.toString())
+                .putString("download_dir_label", label)
+            if (resolvedFile != null && (resolvedFile.exists() || resolvedFile.mkdirs()) && resolvedFile.canWrite()) {
+                editor.putString("download_dir_path", resolvedFile.absolutePath)
+            } else {
+                editor.remove("download_dir_path")
+            }
+            editor.apply()
+            instance?.applyStoragePreferenceUpdate()
+        }
+
+        fun resetDownloadLocation(context: Context) {
+            context.getSharedPreferences("gpt_remote_tv", Context.MODE_PRIVATE)
+                .edit()
+                .remove("download_dir_path")
+                .remove("download_dir_label")
+                .remove("download_tree_uri")
+                .apply()
+            instance?.applyStoragePreferenceUpdate()
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var storageDir: File
+    @Volatile
+    private var storageLabel: String = "Downloads/GptRemote"
+    @Volatile
+    private var customTreeUri: Uri? = null
     private lateinit var pairCode: String
     private val historyLock = Any()
     private val cancelledSessions = ConcurrentHashMap.newKeySet<String>()
@@ -147,9 +229,7 @@ class TvCompanionService : Service() {
     override fun onCreate() {
         super.onCreate()
         instance = this
-        storageDir = File(getExternalFilesDir(null) ?: filesDir, "GptRemoteTV").apply {
-            if (!exists()) mkdirs()
-        }
+        resolveStorageDirectory()
         pairCode = loadOrCreatePairCode()
         createNotificationChannel()
         startForeground(NOTIF_ID, buildNotification("GPT Remote TV active on Wi-Fi"))
@@ -159,6 +239,8 @@ class TvCompanionService : Service() {
             it.copy(
                 isRunning = true,
                 pairCode = pairCode,
+                downloadLocationLabel = storageLabel,
+                downloadPath = storageDir.absolutePath,
                 statusText = "Listening on Wi-Fi (HTTP $HTTP_PORT / TCP $TCP_PORT)",
             )
         }
@@ -168,6 +250,51 @@ class TvCompanionService : Service() {
         scope.launch { runUdpBeaconBroadcaster() }
         scope.launch { runTcpControlServer() }
         scope.launch { runHttpCompanionServer() }
+    }
+
+    private fun resolveStorageDirectory() {
+        val prefs = getSharedPreferences("gpt_remote_tv", Context.MODE_PRIVATE)
+        val savedPath = prefs.getString("download_dir_path", null)
+        val savedLabel = prefs.getString("download_dir_label", null)
+        val savedTree = prefs.getString("download_tree_uri", null)
+        customTreeUri = savedTree?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+
+        if (!savedPath.isNullOrBlank()) {
+            val candidate = File(savedPath)
+            runCatching { if (!candidate.exists()) candidate.mkdirs() }
+            if (candidate.exists() && candidate.isDirectory && candidate.canWrite()) {
+                storageDir = candidate
+                storageLabel = savedLabel?.ifBlank { candidate.name } ?: candidate.name
+                return
+            }
+        }
+
+        val publicDl = runCatching {
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "GptRemote")
+        }.getOrNull()
+        if (publicDl != null && (runCatching { publicDl.exists() || publicDl.mkdirs() }.getOrDefault(false)) && publicDl.canWrite()) {
+            storageDir = publicDl
+            storageLabel = savedLabel ?: "Downloads/GptRemote"
+            return
+        }
+
+        val fallback = File(getExternalFilesDir(null) ?: filesDir, "GptRemoteTV").apply {
+            if (!exists()) mkdirs()
+        }
+        storageDir = fallback
+        storageLabel = savedLabel ?: "App Storage/GptRemoteTV"
+    }
+
+    private fun applyStoragePreferenceUpdate() {
+        resolveStorageDirectory()
+        refreshFileListAndIps()
+        TvCompanionState.update {
+            it.copy(
+                downloadLocationLabel = storageLabel,
+                downloadPath = storageDir.absolutePath,
+                statusText = "Download folder: $storageLabel",
+            )
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -433,6 +560,92 @@ class TvCompanionService : Service() {
                         writeJsonResponse(out, 200, JSONObject().put("files", arr).toString())
                     }
 
+                    method == "GET" && path == "/browse" -> {
+                        val reqPath = query["path"].orEmpty().trim()
+                        val extRoot = runCatching { Environment.getExternalStorageDirectory() }.getOrNull() ?: storageDir
+                        val dirCandidate = if (reqPath.isBlank()) extRoot else File(reqPath)
+                        val dir = if (isAllowedReadPath(dirCandidate) && dirCandidate.exists() && dirCandidate.isDirectory) {
+                            dirCandidate
+                        } else {
+                            storageDir
+                        }
+                        val children = (dir.listFiles()?.toList() ?: emptyList())
+                        val effectiveDir = if (children.isEmpty() && reqPath.isBlank() && dir != storageDir && (storageDir.listFiles()?.isNotEmpty() == true)) {
+                            storageDir
+                        } else dir
+                        val finalChildren = (effectiveDir.listFiles()?.toList() ?: emptyList())
+                            .filter { !it.name.startsWith(".") && !it.name.endsWith(".gptpart") }
+                            .sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase() }))
+
+                        val entriesArr = JSONArray()
+                        finalChildren.forEach { entry ->
+                            entriesArr.put(
+                                JSONObject().apply {
+                                    put("name", entry.name)
+                                    put("path", entry.absolutePath)
+                                    put("is_dir", entry.isDirectory)
+                                    put("size", if (entry.isFile) entry.length() else 0L)
+                                    put("mtime", entry.lastModified())
+                                }
+                            )
+                        }
+                        val parentFile = effectiveDir.parentFile
+                        val parentStr = if (parentFile != null && isAllowedReadPath(parentFile)) parentFile.absolutePath else ""
+                        val payload = JSONObject().apply {
+                            put("path", effectiveDir.absolutePath)
+                            put("parent", parentStr)
+                            put("entries", entriesArr)
+                        }.toString()
+                        writeJsonResponse(out, 200, payload)
+                    }
+
+                    method == "GET" && path == "/tv-apps" -> {
+                        val pm = packageManager
+                        val apps = runCatching { pm.getInstalledApplications(PackageManager.GET_META_DATA) }
+                            .getOrDefault(emptyList())
+                        val items = ArrayList<JSONObject>()
+                        apps.forEach { app ->
+                            val apkPath = app.publicSourceDir ?: return@forEach
+                            val apkFile = File(apkPath)
+                            if (!apkFile.exists() || !apkFile.canRead()) return@forEach
+                            val isSystemCore = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                                (app.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0 &&
+                                pm.getLaunchIntentForPackage(app.packageName) == null &&
+                                pm.getLeanbackLaunchIntentForPackage(app.packageName) == null
+                            if (isSystemCore) return@forEach
+                            val label = runCatching { pm.getApplicationLabel(app).toString() }
+                                .getOrDefault(app.packageName)
+                            items += JSONObject().apply {
+                                put("name", label)
+                                put("package", app.packageName)
+                                put("path", apkFile.absolutePath)
+                                put("size", apkFile.length())
+                            }
+                        }
+                        items.sortBy { it.optString("name").lowercase() }
+                        val arr = JSONArray().apply { items.forEach { put(it) } }
+                        writeJsonResponse(out, 200, JSONObject().put("apps", arr).toString())
+                    }
+
+                    method == "GET" && path == "/thumb" -> {
+                        val pkg = query["pkg"].orEmpty().trim()
+                        val filePath = query["path"].orEmpty().trim()
+                        val pngBytes = renderTvThumbPng(pkg, filePath)
+                        if (pngBytes == null) {
+                            writeJsonResponse(out, 404, "{\"error\":\"no_thumb\"}")
+                        } else {
+                            val hdr = (
+                                "HTTP/1.1 200 OK\r\n" +
+                                    "Content-Type: image/png\r\n" +
+                                    "Content-Length: ${pngBytes.size}\r\n" +
+                                    "Connection: close\r\n\r\n"
+                                ).toByteArray(Charsets.ISO_8859_1)
+                            out.write(hdr)
+                            out.write(pngBytes)
+                            out.flush()
+                        }
+                    }
+
                     method == "GET" && path == "/upload-status" -> {
                         val sid = query["session"].orEmpty().trim()
                         val existing = if (sid.isNotEmpty()) uploadParts[sid]?.takeIf { it.exists() }?.length() ?: 0L else 0L
@@ -583,6 +796,10 @@ class TvCompanionService : Service() {
                             partFile
                         }
 
+                        if (isComplete) {
+                            mirrorToCustomTreeIfNeeded(finalFile, safeName)
+                        }
+
                         refreshFileListAndIps()
                         val elapsedMs = max(1L, System.currentTimeMillis() - startedAt)
                         val avgBps = (done * 1000L) / elapsedMs
@@ -614,10 +831,26 @@ class TvCompanionService : Service() {
 
                     method == "GET" && path == "/download" -> {
                         activeDownloadCancel.set(false)
+                        val pkg = query["pkg"].orEmpty().trim()
+                        val rawPath = query["path"].orEmpty().trim()
                         val rawName = query["name"].orEmpty()
-                        val safeName = sanitizeFilename(rawName)
-                        val file = File(storageDir, safeName)
-                        if (!file.exists() || !file.isFile) {
+                        val file = when {
+                            pkg.isNotEmpty() -> {
+                                val apk = runCatching {
+                                    packageManager.getApplicationInfo(pkg, 0).publicSourceDir?.let { File(it) }
+                                }.getOrNull()
+                                apk
+                            }
+                            rawPath.isNotEmpty() -> {
+                                val target = File(rawPath)
+                                if (isAllowedReadPath(target)) target else null
+                            }
+                            else -> {
+                                val safeName = sanitizeFilename(rawName)
+                                File(storageDir, safeName)
+                            }
+                        }
+                        if (file == null || !file.exists() || !file.isFile) {
                             writeJsonResponse(out, 404, "{\"error\":\"not_found\"}")
                             return
                         }
@@ -724,6 +957,26 @@ class TvCompanionService : Service() {
         return null
     }
 
+    private fun mirrorToCustomTreeIfNeeded(sourceFile: File, displayName: String) {
+        val treeUri = customTreeUri ?: return
+        val prefs = getSharedPreferences("gpt_remote_tv", Context.MODE_PRIVATE)
+        // If download_dir_path is already set directly, sourceFile was written directly into chosen folder.
+        if (!prefs.getString("download_dir_path", null).isNullOrBlank()) return
+        runCatching {
+            val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+            val createdUri = DocumentsContract.createDocument(
+                contentResolver,
+                parentDocUri,
+                "application/octet-stream",
+                displayName
+            ) ?: return
+            contentResolver.openOutputStream(createdUri, "w")?.use { dst ->
+                sourceFile.inputStream().use { src -> src.copyTo(dst) }
+            }
+        }
+    }
+
     private fun writeJsonResponse(out: java.io.OutputStream, status: Int, bodyJson: String) {
         val body = bodyJson.toByteArray(Charsets.UTF_8)
         val statusText = when (status) {
@@ -753,6 +1006,62 @@ class TvCompanionService : Service() {
             map[URLDecoder.decode(k, "UTF-8")] = URLDecoder.decode(v, "UTF-8")
         }
         return map
+    }
+
+    private fun isAllowedReadPath(file: File): Boolean {
+        val canonical = runCatching { file.canonicalPath }.getOrNull() ?: return false
+        val roots = buildList {
+            add(storageDir)
+            add(filesDir)
+            getExternalFilesDir(null)?.let { add(it) }
+            runCatching { Environment.getExternalStorageDirectory() }.getOrNull()?.let { add(it) }
+            add(File("/storage"))
+            add(File("/sdcard"))
+            add(File("/mnt"))
+        }.mapNotNull { runCatching { it.canonicalPath }.getOrNull() }.distinct()
+        return roots.any { root ->
+            canonical == root || canonical.startsWith("$root/")
+        }
+    }
+
+    private fun renderTvThumbPng(pkg: String, filePath: String): ByteArray? {
+        val bmp: Bitmap? = when {
+            pkg.isNotEmpty() -> runCatching {
+                val info = packageManager.getApplicationInfo(pkg, 0)
+                val drawable = info.loadIcon(packageManager)
+                val w = drawable.intrinsicWidth.coerceIn(48, 96)
+                val h = drawable.intrinsicHeight.coerceIn(48, 96)
+                val outBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(outBmp)
+                drawable.setBounds(0, 0, w, h)
+                drawable.draw(canvas)
+                outBmp
+            }.getOrNull()
+            filePath.isNotEmpty() -> runCatching {
+                val f = File(filePath)
+                if (!isAllowedReadPath(f) || !f.exists() || !f.isFile) return@runCatching null
+                val lower = f.name.lowercase()
+                when {
+                    lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp") -> {
+                        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(f.absolutePath, opts)
+                        val maxDim = maxOf(opts.outWidth, opts.outHeight).coerceAtLeast(1)
+                        val sample = BitmapFactory.Options().apply { inSampleSize = (maxDim / 96).coerceAtLeast(1) }
+                        BitmapFactory.decodeFile(f.absolutePath, sample)
+                    }
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                        (lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".mov") || lower.endsWith(".avi")) -> {
+                        ThumbnailUtils.createVideoThumbnail(f, Size(96, 96), null)
+                    }
+                    else -> null
+                }
+            }.getOrNull()
+            else -> null
+        } ?: return null
+        return ByteArrayOutputStream().use { baos ->
+            bmp.compress(Bitmap.CompressFormat.PNG, 90, baos)
+            baos.toByteArray()
+        }
     }
 
     private fun sanitizeFilename(raw: String): String {

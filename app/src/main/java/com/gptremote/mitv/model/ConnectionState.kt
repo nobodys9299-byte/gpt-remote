@@ -3,10 +3,12 @@ package com.gptremote.mitv.model
 import android.graphics.Bitmap
 import com.gptremote.mitv.haptic.HapticStrength
 import com.gptremote.mitv.ui.theme.AppAccentTheme
+import com.gptremote.mitv.wifi.BulbScheduleItem
 import com.gptremote.mitv.wifi.DiscoveredDlnaTv
 import com.gptremote.mitv.wifi.DiscoveredSmartBulb
 import com.gptremote.mitv.wifi.HostedMediaItem
 import com.gptremote.mitv.wifi.SharedPcFile
+import com.gptremote.mitv.wifi.TvBrowseEntry
 
 data class TransferProgress(
     val fileName: String,
@@ -95,16 +97,15 @@ data class RemoteUiState(
     val smartBulbs: List<DiscoveredSmartBulb> = emptyList(),
     val isScanningBulbs: Boolean = false,
     val connectedBulb: DiscoveredSmartBulb? = null,
-    val googleHomeSignedIn: Boolean = false,
-    val googleHomeStatus: String = "Not connected",
-    val googleHomeAccountEmail: String? = null,
-    val googleHomeDevicesCount: Int = 0,
     val tuyaStatus: String = "Not configured",
     val tuyaIsSyncing: Boolean = false,
     val tuyaClientId: String = "hw98dtuj3hkfapvtappg",
     val tuyaClientSecret: String = "",
     val tuyaEndpoint: String = "https://openapi.tuyain.com",
     val tuyaSyncedCount: Int = 0,
+    val bulbSleepRemainingSec: Int = 0,
+    val bulbSchedules: List<BulbScheduleItem> = emptyList(),
+    val downloadLocationLabel: String = "Downloads/GptRemote",
     val phoneHostQrUrl: String? = null,
     val phoneHostSharedFiles: List<SharedPcFile> = emptyList(),
     val peerPhoneName: String? = null,
@@ -123,6 +124,10 @@ data class RemoteUiState(
     val discoveredTvCompanions: List<TvDevice.WifiPc> = emptyList(),
     val connectedTvCompanion: TvDevice.WifiPc? = null,
     val tvCompanionFiles: List<SharedPcFile> = emptyList(),
+    val tvBrowsePath: String = "",
+    val tvBrowseEntries: List<TvBrowseEntry> = emptyList(),
+    val tvInstalledApps: List<TvBrowseEntry> = emptyList(),
+    val isBrowsingTv: Boolean = false,
     val tvTransferProgress: TransferProgress? = null,
     val tvTransferQueue: List<TransferQueueItem> = emptyList(),
     val tvTransferHistory: List<TransferHistoryItem> = emptyList(),

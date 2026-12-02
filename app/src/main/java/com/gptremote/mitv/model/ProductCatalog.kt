@@ -127,8 +127,8 @@ enum class ProductType(
         supportsAppLaunch = false
     ),
     PHONE_TO_PHONE(
-        title = "Phone Share",
-        subtitle = "QR Connect & File Share",
+        title = "Phone / TV Share",
+        subtitle = "QR Connect • Phone & TV Share",
         supportsBluetoothHid = false,
         supportsBluetoothGeneric = false,
         supportsWifiTv = false,
@@ -272,7 +272,7 @@ object ProductCatalog {
         )
 
         ProductType.PHONE_TO_PHONE -> listOf(
-            BrandOption("phone_qr_share", "Phone-to-Phone Share", product, "Scan QR • Send & Receive Files")
+            BrandOption("phone_qr_share", "Phone / TV Share", product, "Scan QR • Send & Receive with Phone or TV")
         )
     }
 

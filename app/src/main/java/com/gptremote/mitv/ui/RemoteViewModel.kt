@@ -19,10 +19,13 @@ import com.gptremote.mitv.model.RemoteButton
 import com.gptremote.mitv.model.RemoteUiState
 import com.gptremote.mitv.model.TvDevice
 import com.gptremote.mitv.ui.theme.AppAccentTheme
+import com.gptremote.mitv.wifi.BulbSceneConfig
+import com.gptremote.mitv.wifi.BulbScheduleItem
 import com.gptremote.mitv.wifi.DiscoveredDlnaTv
 import com.gptremote.mitv.wifi.DiscoveredSmartBulb
 import com.gptremote.mitv.wifi.HostedMediaItem
 import com.gptremote.mitv.wifi.SmartTvProtocol
+import com.gptremote.mitv.wifi.TvBrowseEntry
 import kotlinx.coroutines.flow.StateFlow
 
 class RemoteViewModel(application: Application) : AndroidViewModel(application) {
@@ -30,22 +33,6 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     private val repository = RemoteRepository(application)
 
     val uiState: StateFlow<RemoteUiState> = repository.uiState
-
-    fun registerActivityResultCaller(activity: ComponentActivity) {
-        repository.googleHomeClient.registerActivityResultCaller(activity)
-    }
-
-    fun signInGoogleHome(onComplete: (String) -> Unit = {}) {
-        repository.signInGoogleHome(onComplete)
-    }
-
-    fun refreshGoogleHomeLights() {
-        repository.refreshGoogleHomeLights()
-    }
-
-    fun disconnectGoogleHome() {
-        repository.disconnectGoogleHome()
-    }
 
     fun hasBluetoothPermissions(): Boolean = repository.bluetoothHid.hasRequiredPermissions()
 
@@ -95,8 +82,25 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         brightness: Int? = null,
         rgb: Triple<Int, Int, Int>? = null,
         tempKelvin: Int? = null,
-        irFallbackAction: String? = null
-    ) = repository.setBulbState(power, brightness, rgb, tempKelvin, irFallbackAction)
+        irFallbackAction: String? = null,
+        silent: Boolean = false
+    ) = repository.setBulbState(power, brightness, rgb, tempKelvin, irFallbackAction, silent)
+
+    fun runBulbScene(scene: BulbSceneConfig) = repository.runBulbScene(scene)
+
+    fun setBulbSleepTimer(minutes: Int) = repository.setBulbSleepTimer(minutes)
+
+    fun addOrUpdateBulbSchedule(item: BulbScheduleItem) = repository.addOrUpdateBulbSchedule(item)
+
+    fun toggleBulbSchedule(id: String, enabled: Boolean) = repository.toggleBulbSchedule(id, enabled)
+
+    fun deleteBulbSchedule(id: String) = repository.deleteBulbSchedule(id)
+
+    fun triggerMildHaptic() = repository.triggerMildHaptic()
+
+    fun setCustomDownloadLocation(uri: Uri) = repository.setCustomDownloadLocation(uri)
+
+    fun resetDownloadLocation() = repository.resetDownloadLocation()
 
     fun connectWifi(device: TvDevice.WifiTv, forcePair: Boolean = false) =
         repository.connectWifi(device, forcePair)
@@ -127,7 +131,8 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
     fun sendPcScreenMove(nx: Float, ny: Float) = repository.sendPcScreenMove(nx, ny)
 
-    fun connectFromQr(rawQr: String): String = repository.connectFromQr(rawQr)
+    fun connectFromQr(rawQr: String, stayInPhoneShare: Boolean = false): String =
+        repository.connectFromQr(rawQr, stayInPhoneShare)
 
     fun startPhoneShareHost() = repository.startPhoneShareHost()
 
@@ -187,6 +192,12 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     fun uploadFilesToTv(uris: List<Uri>) = repository.uploadFilesToTv(uris)
 
     fun downloadFileFromTv(fileName: String) = repository.downloadFileFromTv(fileName)
+
+    fun browseTvStorage(path: String = "") = repository.browseTvStorage(path)
+
+    fun loadTvInstalledApps() = repository.loadTvInstalledApps()
+
+    fun downloadTvEntries(entries: List<TvBrowseEntry>) = repository.downloadTvEntries(entries)
 
     fun pauseTvTransfer() = repository.pauseTvTransfer()
 

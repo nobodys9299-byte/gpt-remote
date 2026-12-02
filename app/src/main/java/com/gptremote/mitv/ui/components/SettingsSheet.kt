@@ -16,14 +16,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -79,13 +83,6 @@ fun SettingsSheet(
     onScanQrCode: (() -> Unit)? = null,
     phoneQrPayload: String? = null,
     onRequestHostQr: (() -> Unit)? = null,
-    googleHomeSignedIn: Boolean = false,
-    googleHomeStatus: String = "Not connected",
-    googleHomeAccount: String? = null,
-    googleHomeDevicesCount: Int = 0,
-    onSignInGoogleHome: (() -> Unit)? = null,
-    onRefreshGoogleHome: (() -> Unit)? = null,
-    onDisconnectGoogleHome: (() -> Unit)? = null,
     // Tuya Cloud Auto-Sync
     tuyaStatus: String = "Not configured",
     tuyaIsSyncing: Boolean = false,
@@ -94,6 +91,9 @@ fun SettingsSheet(
     tuyaEndpoint: String = "https://openapi.tuyain.com",
     tuyaSyncedCount: Int = 0,
     onSyncTuya: ((clientId: String, clientSecret: String, endpoint: String) -> Unit)? = null,
+    downloadLocationLabel: String = "Downloads/GptRemote",
+    onPickDownloadLocation: (() -> Unit)? = null,
+    onResetDownloadLocation: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     var showMyQrDialog by remember { mutableStateOf(false) }
@@ -161,6 +161,7 @@ fun SettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -258,126 +259,6 @@ fun SettingsSheet(
                 }
             }
 
-            // Google Home & Smart Lights Sign In
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(RemoteSurfaceElevated)
-                    .border(1.dp, RemoteBorder, RoundedCornerShape(16.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(if (googleHomeSignedIn) ConnectedGreen.copy(alpha = 0.16f) else MiOrange.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Lightbulb,
-                                contentDescription = null,
-                                tint = if (googleHomeSignedIn) ConnectedGreen else MiOrange,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = "Google Home & Smart Lights",
-                                color = TextPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = if (googleHomeSignedIn) {
-                                    googleHomeAccount?.takeIf { it.isNotBlank() } ?: "Google Account Connected"
-                                } else {
-                                    "Connect Wipro Next, Philips Hue & Smart Bulbs"
-                                },
-                                color = if (googleHomeSignedIn) ConnectedGreen else TextSecondary,
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (googleHomeSignedIn) ConnectedGreen.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f))
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = if (googleHomeSignedIn) "Connected" else "Not Signed In",
-                            color = if (googleHomeSignedIn) ConnectedGreen else TextSecondary,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                if (googleHomeSignedIn) {
-                    Text(
-                        text = "$googleHomeStatus • $googleHomeDevicesCount light(s) synced with app",
-                        color = TextSecondary,
-                        fontSize = 11.sp
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilledTonalButton(
-                            onClick = { onRefreshGoogleHome?.invoke() },
-                            modifier = Modifier.weight(1f).height(40.dp),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Sync Lights", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-
-                        Button(
-                            onClick = { onDisconnectGoogleHome?.invoke() },
-                            modifier = Modifier.weight(1f).height(40.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444).copy(alpha = 0.2f), contentColor = Color(0xFFFCA5A5)),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Disconnect", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                } else {
-                    Text(
-                        text = "Sign in to grant permission so GPT Remote can control all bulbs connected to your Google Home without third-party bridges.",
-                        color = TextSecondary,
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp
-                    )
-
-                    Button(
-                        onClick = { onSignInGoogleHome?.invoke() },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MiOrange),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Rounded.Lightbulb, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Sign In with Google Home", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-
             // Tuya Cloud Auto-Sync card
             var editClientId by remember { mutableStateOf(tuyaClientId) }
             var editSecret by remember { mutableStateOf(tuyaClientSecret) }
@@ -457,6 +338,58 @@ fun SettingsSheet(
                         } else {
                             Text("🔄 Auto-Sync All Bulbs Now", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         }
+                    }
+                }
+            }
+
+            // Download Location
+            if (onPickDownloadLocation != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(RemoteSurfaceElevated)
+                        .border(1.dp, RemoteBorder, RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderOpen,
+                        contentDescription = null,
+                        tint = MiOrange,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Download Location",
+                            color = TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = downloadLocationLabel,
+                            color = ConnectedGreen,
+                            fontSize = 11.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (onResetDownloadLocation != null && downloadLocationLabel != "Downloads/GptRemote") {
+                        IconButton(onClick = onResetDownloadLocation) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Reset to Default Folder",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    FilledTonalButton(
+                        onClick = onPickDownloadLocation,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Change", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

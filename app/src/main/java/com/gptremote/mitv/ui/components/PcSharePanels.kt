@@ -12,6 +12,7 @@ import android.os.Build
 import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Size
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
@@ -49,8 +51,11 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Movie
@@ -133,6 +138,7 @@ import com.gptremote.mitv.ui.theme.WifiBlue
 import com.gptremote.mitv.wifi.DiscoveredDlnaTv
 import com.gptremote.mitv.wifi.HostedMediaItem
 import com.gptremote.mitv.wifi.SharedPcFile
+import com.gptremote.mitv.wifi.TvBrowseEntry
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -505,6 +511,12 @@ fun PhoneSharePanel(
     onSendFilesToPeer: () -> Unit,
     onSendAppsToPeer: () -> Unit,
     onDownloadFromPeer: (SharedPcFile) -> Unit,
+    onSendFilesToTv: () -> Unit = {},
+    onSendAppsToTv: () -> Unit = {},
+    onOpenTvExplorer: () -> Unit = {},
+    onDisconnectTv: () -> Unit = {},
+    onPickDownloadLocation: () -> Unit = {},
+    onMildHaptic: () -> Unit = {},
     onOpenHistoryFile: (TransferHistoryItem) -> Unit,
     onResendHistoryFile: (TransferHistoryItem) -> Unit = {},
     onPauseTransfer: () -> Unit = {},
@@ -516,19 +528,23 @@ fun PhoneSharePanel(
     }
 
     var activeMode by remember { mutableStateOf("send") }
+    val connectedTv = uiState.connectedTvCompanion
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Primary Send / Receive Selector Row (No idle hotspot clutter at top)
+        // Primary Send / Receive Selector Row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             val sendSelected = activeMode == "send"
             Button(
-                onClick = { activeMode = "send" },
+                onClick = {
+                    onMildHaptic()
+                    activeMode = "send"
+                },
                 modifier = Modifier
                     .weight(1f)
                     .height(54.dp),
@@ -546,6 +562,7 @@ fun PhoneSharePanel(
             val recvSelected = activeMode == "receive"
             Button(
                 onClick = {
+                    onMildHaptic()
                     activeMode = "receive"
                     onStartHost()
                 },
@@ -561,6 +578,34 @@ fun PhoneSharePanel(
                 Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(19.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Receive", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        // Download Location bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(RemoteSurfaceElevated)
+                .border(1.dp, RemoteBorder, RoundedCornerShape(14.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = MiOrange, modifier = Modifier.size(17.dp))
+            Text(
+                text = "Save to: ${uiState.downloadLocationLabel}",
+                color = TextSecondary,
+                fontSize = 11.sp,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            TextButton(onClick = {
+                onMildHaptic()
+                onPickDownloadLocation()
+            }) {
+                Text("Change", color = WifiBlue, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             }
         }
 
@@ -582,7 +627,7 @@ fun PhoneSharePanel(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Connected: ${uiState.peerPhoneName}",
+                                text = "Connected Phone: ${uiState.peerPhoneName}",
                                 color = ConnectedGreen,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold
@@ -610,7 +655,10 @@ fun PhoneSharePanel(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
-                            onClick = onSendFilesToPeer,
+                            onClick = {
+                                onMildHaptic()
+                                onSendFilesToPeer()
+                            },
                             modifier = Modifier.weight(1.25f).height(48.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = MiOrange),
                             shape = RoundedCornerShape(14.dp)
@@ -620,7 +668,10 @@ fun PhoneSharePanel(
                             Text("Send Files", fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
                         FilledTonalButton(
-                            onClick = onSendAppsToPeer,
+                            onClick = {
+                                onMildHaptic()
+                                onSendAppsToPeer()
+                            },
                             modifier = Modifier.weight(1f).height(48.dp),
                             shape = RoundedCornerShape(14.dp)
                         ) {
@@ -629,32 +680,113 @@ fun PhoneSharePanel(
                             Text("Apps (.apk)", fontSize = 12.sp, maxLines = 1)
                         }
                     }
-                } else {
+                }
+
+                if (connectedTv != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Connected TV: ${connectedTv.name}",
+                                color = ConnectedGreen,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${connectedTv.host} • Send or browse TV storage & apps",
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            OutlinedButton(onClick = onScanPeerQr, shape = RoundedCornerShape(12.dp)) {
+                                Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Scan", fontSize = 11.sp)
+                            }
+                            TextButton(onClick = onDisconnectTv) {
+                                Text("Off", color = Color(0xFFF87171), fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                onMildHaptic()
+                                onSendFilesToTv()
+                            },
+                            modifier = Modifier.weight(1.2f).height(48.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = MiOrange),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Send to TV", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                onMildHaptic()
+                                onSendAppsToTv()
+                            },
+                            modifier = Modifier.weight(1f).height(48.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Rounded.Android, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Apps", fontSize = 12.sp, maxLines = 1)
+                        }
+                    }
+
+                    FilledTonalButton(
+                        onClick = {
+                            onMildHaptic()
+                            onOpenTvExplorer()
+                        },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = WifiBlue, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Receive File from TV (Browse Storage & Apps)", color = WifiBlue, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                if (uiState.peerPhoneName == null && connectedTv == null) {
                     Text(
-                        text = "Send Files to Phone",
+                        text = "Phone / TV Share",
                         color = TextPrimary,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Connect both phones to the same Wi-Fi or Hotspot first, then open Receive on the other phone and scan its QR code.",
+                        text = "Connect both devices to the same Wi-Fi or Hotspot, then open Receive on another Phone OR open GPT Remote TV and scan its QR code.",
                         color = TextSecondary,
                         fontSize = 12.sp
                     )
                     Button(
-                        onClick = onScanPeerQr,
+                        onClick = {
+                            onMildHaptic()
+                            onScanPeerQr()
+                        },
                         modifier = Modifier.fillMaxWidth().height(50.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MiOrange),
                         shape = RoundedCornerShape(14.dp)
                     ) {
                         Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Scan Receiver QR", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Scan Phone or TV QR", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
         } else {
-            // Receive mode: Show QR with clear same-Wi-Fi/Hotspot note (no cluttered Hotspot/Settings buttons)
+            // Receive mode: Show Phone QR AND Receive File from Connected TV button
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -699,6 +831,21 @@ fun PhoneSharePanel(
                         fontSize = 12.sp
                     )
                 }
+
+                if (connectedTv != null) {
+                    FilledTonalButton(
+                        onClick = {
+                            onMildHaptic()
+                            onOpenTvExplorer()
+                        },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = WifiBlue, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Receive File from ${connectedTv.name}", color = WifiBlue, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
             }
         }
 
@@ -712,12 +859,365 @@ fun PhoneSharePanel(
             )
         }
 
+        uiState.tvTransferProgress?.let { prog ->
+            TransferProgressCard(
+                prog = prog,
+                queueItems = uiState.tvTransferQueue,
+                onPause = {},
+                onResume = {},
+                onCancel = {}
+            )
+        }
+
         TransferHistorySection(
             title = "Phone Transfer History",
             items = uiState.phoneTransferHistory,
             onOpenItem = onOpenHistoryFile,
             onResendItem = onResendHistoryFile
         )
+
+        if (uiState.tvTransferHistory.isNotEmpty()) {
+            TransferHistorySection(
+                title = "TV Transfer History",
+                items = uiState.tvTransferHistory,
+                onOpenItem = onOpenHistoryFile,
+                onResendItem = onResendHistoryFile
+            )
+        }
+    }
+}
+
+@Composable
+fun TvFileExplorerDialog(
+    uiState: RemoteUiState,
+    onBrowsePath: (String) -> Unit,
+    onLoadApps: () -> Unit,
+    onDownloadSelected: (List<TvBrowseEntry>) -> Unit,
+    onPickDownloadLocation: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var explorerTab by remember { mutableIntStateOf(0) } // 0 = Storage, 1 = Installed Apps
+    var selectedMap by remember { mutableStateOf<Map<String, TvBrowseEntry>>(emptyMap()) }
+
+    LaunchedEffect(Unit) {
+        onBrowsePath(uiState.tvBrowsePath)
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = RemoteBg,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, RemoteBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp)
+                .heightIn(max = 720.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Receive from TV", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = uiState.connectedTvCompanion?.let { "${it.name} • ${it.host}" } ?: "Not connected to TV",
+                            color = ConnectedGreen,
+                            fontSize = 11.sp
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextPrimary)
+                    }
+                }
+
+                // Save Location bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(RemoteSurfaceElevated)
+                        .border(1.dp, RemoteBorder, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = MiOrange, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = "Save to: ${uiState.downloadLocationLabel}",
+                        color = TextSecondary,
+                        fontSize = 11.sp,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    TextButton(onClick = onPickDownloadLocation) {
+                        Text("Change", color = WifiBlue, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                // Tabs: TV Storage | Installed Apps (.apk)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(RemoteSurfaceElevated)
+                        .border(1.dp, RemoteBorder, RoundedCornerShape(14.dp))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(0 to "TV Storage", 1 to "TV Apps (.apk)").forEach { (idx, label) ->
+                        val active = explorerTab == idx
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) WifiBlue else Color.Transparent)
+                                .clickable {
+                                    explorerTab = idx
+                                    if (idx == 1) onLoadApps() else onBrowsePath(uiState.tvBrowsePath)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (active) Color(0xFF062033) else TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                if (explorerTab == 0) {
+                    val curPath = uiState.tvBrowsePath.ifBlank { "/storage/emulated/0" }
+                    val trimmed = curPath.trimEnd('/')
+                    val canGoUp = trimmed.count { it == '/' } > 3
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(RemoteSurface)
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        IconButton(
+                            onClick = { onBrowsePath("") },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.Rounded.Home, contentDescription = "TV Root", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            onClick = {
+                                val parent = trimmed.substringBeforeLast('/', "")
+                                onBrowsePath(parent)
+                            },
+                            enabled = canGoUp,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.ArrowUpward,
+                                contentDescription = "Up",
+                                tint = if (canGoUp) WifiBlue else TextSecondary.copy(alpha = 0.35f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Text(
+                            text = curPath,
+                            color = TextPrimary,
+                            fontSize = 11.sp,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        IconButton(
+                            onClick = { onBrowsePath(uiState.tvBrowsePath) },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            if (uiState.isBrowsingTv) {
+                                CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = TextPrimary, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+
+                    val entries = uiState.tvBrowseEntries
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 180.dp, max = 330.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (entries.isEmpty()) {
+                            item {
+                                Text(
+                                    text = if (uiState.isBrowsingTv) "Loading TV folder..." else "No readable files in this folder (check TV Storage permission if internal folders are empty).",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        } else {
+                            items(entries, key = { it.remotePath }) { entry ->
+                                val key = entry.remotePath
+                                val checked = selectedMap.containsKey(key)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (checked) Color(0xFF173147) else RemoteSurfaceElevated)
+                                        .border(1.dp, if (checked) WifiBlue else RemoteBorder, RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            if (entry.isDir) {
+                                                onBrowsePath(entry.remotePath)
+                                            } else {
+                                                selectedMap = if (checked) selectedMap - key else selectedMap + (key to entry)
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (entry.isDir) {
+                                        Icon(Icons.Rounded.Folder, contentDescription = null, tint = Color(0xFFFBBF24), modifier = Modifier.size(28.dp))
+                                    } else {
+                                        FileThumbnailBadge(fileName = entry.name, uriString = null, size = 32.dp)
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(entry.name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            text = if (entry.isDir) "Folder • Tap to open" else formatFileSize(entry.sizeBytes),
+                                            color = TextSecondary,
+                                            fontSize = 10.sp
+                                        )
+                                    }
+                                    if (!entry.isDir) {
+                                        Checkbox(
+                                            checked = checked,
+                                            onCheckedChange = { on ->
+                                                selectedMap = if (on) selectedMap + (key to entry) else selectedMap - key
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Installed Apps on TV (${uiState.tvInstalledApps.size})", color = TextSecondary, fontSize = 12.sp)
+                        TextButton(onClick = onLoadApps) {
+                            Text("Refresh Apps", color = WifiBlue, fontSize = 12.sp)
+                        }
+                    }
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 180.dp, max = 330.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (uiState.tvInstalledApps.isEmpty()) {
+                            item {
+                                Text(
+                                    text = if (uiState.isBrowsingTv) "Reading TV installed apps..." else "Tap Refresh Apps to load installed APKs from TV.",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        } else {
+                            items(uiState.tvInstalledApps, key = { it.packageName.ifBlank { it.remotePath } }) { appEntry ->
+                                val key = "pkg:${appEntry.packageName}"
+                                val checked = selectedMap.containsKey(key)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (checked) Color(0xFF173147) else RemoteSurfaceElevated)
+                                        .border(1.dp, if (checked) WifiBlue else RemoteBorder, RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            selectedMap = if (checked) selectedMap - key else selectedMap + (key to appEntry)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Android, contentDescription = null, tint = ConnectedGreen, modifier = Modifier.size(28.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(appEntry.name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${appEntry.packageName} • ${formatFileSize(appEntry.sizeBytes)}", color = TextSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = { on ->
+                                            selectedMap = if (on) selectedMap + (key to appEntry) else selectedMap - key
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                uiState.tvTransferProgress?.let { prog ->
+                    TransferProgressCard(
+                        prog = prog,
+                        queueItems = uiState.tvTransferQueue,
+                        onPause = {},
+                        onResume = {},
+                        onCancel = {}
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${selectedMap.size} selected",
+                        color = if (selectedMap.isNotEmpty()) WifiBlue else TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (selectedMap.isNotEmpty()) {
+                        TextButton(onClick = { selectedMap = emptyMap() }) {
+                            Text("Clear", fontSize = 12.sp)
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            val list = selectedMap.values.toList()
+                            selectedMap = emptyMap()
+                            onDownloadSelected(list)
+                        },
+                        enabled = selectedMap.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(containerColor = MiOrange),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Download (${selectedMap.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -734,6 +1234,7 @@ fun TvCompanionSheetDialog(
     onRefreshTvFiles: () -> Unit,
     onSendFilesToTv: () -> Unit,
     onSendAppsToTv: () -> Unit,
+    onOpenTvExplorer: () -> Unit = {},
     onDownloadTvFile: (SharedPcFile) -> Unit,
     onPauseTvTransfer: () -> Unit = {},
     onResumeTvTransfer: () -> Unit = {},
@@ -997,6 +1498,17 @@ fun TvCompanionSheetDialog(
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Apps (.apk)", fontSize = 12.sp)
                             }
+                        }
+
+                        FilledTonalButton(
+                            onClick = onOpenTvExplorer,
+                            enabled = activeTv != null,
+                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = WifiBlue, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Receive File (Browse TV Storage & Apps)", color = WifiBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
 
                         uiState.tvTransferProgress?.let { prog ->

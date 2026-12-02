@@ -22,8 +22,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
@@ -63,7 +63,9 @@ fun BrandPickerScreen(
     onSelectBrand: (BrandOption) -> Unit,
     onSelectHapticStrength: (HapticStrength) -> Unit,
     onToggleSound: (Boolean) -> Unit,
-    onSelectAccentTheme: (AppAccentTheme) -> Unit
+    onSelectAccentTheme: (AppAccentTheme) -> Unit,
+    onPickDownloadLocation: () -> Unit = {},
+    onResetDownloadLocation: () -> Unit = {}
 ) {
     var query by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(false) }
@@ -83,6 +85,9 @@ fun BrandPickerScreen(
             onSelectHapticStrength = onSelectHapticStrength,
             onToggleSound = onToggleSound,
             onSelectAccentTheme = onSelectAccentTheme,
+            downloadLocationLabel = uiState.downloadLocationLabel,
+            onPickDownloadLocation = onPickDownloadLocation,
+            onResetDownloadLocation = onResetDownloadLocation,
             onDismiss = { showSettings = false }
         )
     }
@@ -135,7 +140,7 @@ fun BrandPickerScreen(
                         contentColor = TextPrimary
                     )
                 ) {
-                    Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                    Icon(Icons.Rounded.Menu, contentDescription = "Menu")
                 }
             }
 

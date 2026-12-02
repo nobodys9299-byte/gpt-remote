@@ -136,6 +136,10 @@ class HapticManager(context: Context) {
             prefs.edit().putBoolean(KEY_SOUND, value).apply()
         }
 
+    fun mildTick() {
+        perform(lightMs = 6L, mediumMs = 11L, strongMs = 17L, playSound = false, gain = 0f, scale = 0.65f)
+    }
+
     fun tick() {
         perform(lightMs = 14L, mediumMs = 26L, strongMs = 42L, playSound = false, gain = 0f)
     }
@@ -153,7 +157,8 @@ class HapticManager(context: Context) {
         mediumMs: Long,
         strongMs: Long,
         playSound: Boolean,
-        gain: Float
+        gain: Float,
+        scale: Float = 1.0f
     ) {
         if (playSound && soundEnabled) {
             var played = false
@@ -177,12 +182,13 @@ class HapticManager(context: Context) {
         val current = strength
         if (current == HapticStrength.OFF) return
 
-        val (durationMs, amp) = when (current) {
+        val (durationMs, rawAmp) = when (current) {
             HapticStrength.OFF -> return
             HapticStrength.LIGHT -> lightMs to 145
             HapticStrength.MEDIUM -> mediumMs to 215
             HapticStrength.STRONG -> strongMs to 255
         }
+        val amp = (rawAmp * scale).toInt().coerceIn(30, 255)
 
         val amplitude = if (vib.hasAmplitudeControl()) amp else VibrationEffect.DEFAULT_AMPLITUDE
         vib.vibrate(VibrationEffect.createOneShot(durationMs, amplitude))

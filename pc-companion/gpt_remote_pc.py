@@ -10,6 +10,7 @@ Provides:
 """
 
 import ctypes
+import http.client
 import http.server
 import io
 import json
@@ -23,17 +24,52 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
+import uuid
 import webbrowser
 
 TCP_PORT = 58765
 UDP_DISCOVERY_PORT = 58766
+TV_BEACON_PORT = 58769
 SCREEN_PORT = 58767
 FILE_HTTP_PORT = 58768
 DISCOVER_MAGIC = b"GPT_REMOTE_DISCOVER_V1"
+CONFIG_FILE = os.path.join(os.path.expanduser("~"), ".gpt_remote_pc.json")
+
+
+def load_pc_config() -> dict:
+    try:
+        if os.path.isfile(CONFIG_FILE):
+            with open(CONFIG_FILE, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+                if isinstance(data, dict):
+                    return data
+    except Exception:
+        pass
+    return {}
+
+
+def save_pc_config(data: dict) -> None:
+    try:
+        cur = load_pc_config()
+        cur.update(data)
+        with open(CONFIG_FILE, "w", encoding="utf-8") as fh:
+            json.dump(cur, fh, indent=2)
+    except Exception:
+        pass
 
 
 def default_shared_dir() -> str:
+    cfg_dir = str(load_pc_config().get("shared_dir", "")).strip()
+    if cfg_dir:
+        try:
+            os.makedirs(cfg_dir, exist_ok=True)
+            if os.path.isdir(cfg_dir):
+                return cfg_dir
+        except OSError:
+            pass
     downloads = os.path.join(os.path.expanduser("~"), "Downloads", "GptRemote")
     os.makedirs(downloads, exist_ok=True)
     return downloads
@@ -529,6 +565,10 @@ class RemoteServerState:
         self._lock = threading.Lock()
         self.active_clients: set[str] = set()
         self.shared_dir: str = default_shared_dir()
+        cfg = load_pc_config()
+        self.tv_host: str = str(cfg.get("tv_host", "")).strip()
+        self.tv_pair_code: str = str(cfg.get("tv_pair_code", "")).strip()
+        self.tv_transfer_history: list[dict] = []
         self.allow_pc_screen_share: bool = True
         self.latest_phone_frame: bytes | None = None
         self.latest_phone_frame_ts: float = 0.0
@@ -678,6 +718,31 @@ class RemoteServerState:
             cb_files = self.on_files_change
         if cb_files:
             cb_files()
+
+    def record_tv_history(
+        self,
+        kind: str,
+        filename: str,
+        size_bytes: int,
+        path: str,
+        speed_bps: float = 0.0,
+        status: str = "Completed",
+    ) -> None:
+        with self._lock:
+            self.tv_transfer_history.insert(
+                0,
+                {
+                    "kind": kind,
+                    "filename": filename,
+                    "size": size_bytes,
+                    "path": path,
+                    "speed_bps": speed_bps,
+                    "status": status,
+                    "ts": time.strftime("%H:%M"),
+                },
+            )
+            if len(self.tv_transfer_history) > 120:
+                del self.tv_transfer_history[120:]
 
     def add_client(self, addr_str: str) -> None:
         with self._lock:
@@ -1565,7 +1630,7 @@ def run_windows_desktop_app(
     start_minimized: bool = False,
 ) -> None:
     import tkinter as tk
-    from tkinter import filedialog, messagebox
+    from tkinter import filedialog, messagebox, ttk
 
     root = tk.Tk()
     root.title("GPT Remote PC")
@@ -2065,6 +2130,21 @@ def run_windows_desktop_app(
     tab_sent_btn.pack(side="left", padx=(0, 6))
     tab_recv_btn.pack(side="left")
 
+    view_all_hist_btn = tk.Button(
+        tab_row,
+        text="View All Queue & History",
+        bg=ELEV,
+        fg=BLUE,
+        activebackground=BORDER,
+        activeforeground=TXT,
+        relief="flat",
+        font=("Segoe UI", 8, "bold"),
+        padx=10,
+        pady=4,
+        cursor="hand2",
+    )
+    view_all_hist_btn.pack(side="right")
+
     files_list_wrap = tk.Frame(file_card, bg=ELEV)
     files_canvas = tk.Canvas(files_list_wrap, bg=ELEV, highlightthickness=0, borderwidth=0)
     files_scroll = tk.Scrollbar(files_list_wrap, orient="vertical", command=files_canvas.yview)
@@ -2276,28 +2356,851 @@ def run_windows_desktop_app(
     tab_sent_btn.configure(command=lambda: set_history_mode("sent"))
     tab_recv_btn.configure(command=lambda: set_history_mode("received"))
 
-    def add_files_to_share():
-        picked = filedialog.askopenfilenames(title="Select file(s) to share with phone")
-        for src in picked:
-            name = os.path.basename(src)
-            total_sz = max(1, os.path.getsize(src))
-            dest = unique_target_path(state.shared_dir, sanitize_filename(name))
-            t0 = time.monotonic()
-            state.update_transfer("Adding to Share", name, 0, total_sz, True, 0.0)
-            shutil.copy2(src, dest)
-            spd = total_sz / max(0.001, time.monotonic() - t0)
-            saved = os.path.basename(dest)
-            state.update_transfer("Ready for Phone", saved, total_sz, total_sz, False, spd)
-        refresh_files()
-
     def open_shared_folder():
         os.makedirs(state.shared_dir, exist_ok=True)
         os.startfile(state.shared_dir)
 
+    folder_bar_var = tk.StringVar(value=f"Save Folder: {state.shared_dir}")
+
+    def choose_download_folder():
+        chosen = filedialog.askdirectory(
+            title="Select Download & Share Folder",
+            initialdir=state.shared_dir if os.path.isdir(state.shared_dir) else os.path.expanduser("~"),
+        )
+        if not chosen:
+            return
+        try:
+            os.makedirs(chosen, exist_ok=True)
+        except OSError as exc:
+            messagebox.showerror("Folder Error", f"Could not use folder:\n{exc}")
+            return
+        state.shared_dir = chosen
+        save_pc_config({"shared_dir": chosen})
+        folder_bar_var.set(f"Save Folder: {chosen}")
+        refresh_files()
+
+    def send_files_to_phone():
+        picked = filedialog.askopenfilenames(title="Select file(s) to send to Phone")
+        if not picked:
+            return
+        selected = list(picked)
+
+        def worker():
+            os.makedirs(state.shared_dir, exist_ok=True)
+            for src in selected:
+                try:
+                    name = os.path.basename(src)
+                    total_sz = max(1, os.path.getsize(src))
+                    safe_name = sanitize_filename(name)
+                    if os.path.abspath(os.path.dirname(src)) == os.path.abspath(state.shared_dir):
+                        dest = src
+                        spd = float(total_sz)
+                        state.update_transfer("Ready for Phone", safe_name, total_sz, total_sz, False, spd)
+                    else:
+                        dest = unique_target_path(state.shared_dir, safe_name)
+                        t0 = time.monotonic()
+                        done = 0
+                        last_ui = t0
+                        state.update_transfer("Sending to Phone", name, 0, total_sz, True, 0.0)
+                        with open(src, "rb") as f_in, open(dest, "wb") as f_out:
+                            while True:
+                                buf = f_in.read(1024 * 1024)
+                                if not buf:
+                                    break
+                                f_out.write(buf)
+                                done += len(buf)
+                                now = time.monotonic()
+                                if now - last_ui >= 0.18 or done >= total_sz:
+                                    last_ui = now
+                                    spd = done / max(0.001, now - t0)
+                                    state.update_transfer("Staging for Phone", name, done, total_sz, True, spd)
+                        spd = total_sz / max(0.001, time.monotonic() - t0)
+                    saved = os.path.basename(dest)
+                    state.update_transfer("Ready for Phone (Open Files on Phone)", saved, total_sz, total_sz, False, spd)
+                    state.record_history("sent", saved, total_sz, dest, spd)
+                except Exception as exc:
+                    root.after(0, lambda m=str(exc): messagebox.showerror("Send to Phone", f"Failed to stage file:\n{m}"))
+            root.after(0, refresh_files)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def open_history_queue_dialog():
+        win = tk.Toplevel(root)
+        win.title("All Transfers & Queue History")
+        win.geometry("760x480")
+        win.configure(bg=BG)
+
+        hdr_f = tk.Frame(win, bg=BG)
+        hdr_f.pack(fill="x", padx=16, pady=(14, 8))
+        tk.Label(hdr_f, text="Transfer History (Phone & TV)", bg=BG, fg=TXT, font=("Segoe UI", 14, "bold")).pack(
+            side="left"
+        )
+        tk.Button(
+            hdr_f,
+            text="Open Save Folder",
+            command=open_shared_folder,
+            bg=ELEV,
+            fg=BLUE,
+            relief="flat",
+            font=("Segoe UI", 9, "bold"),
+            padx=10,
+            pady=4,
+            cursor="hand2",
+        ).pack(side="right")
+
+        style = ttk.Style(win)
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure("Gpt.Treeview", background=ELEV, foreground=TXT, fieldbackground=ELEV, borderwidth=0, rowheight=28)
+        style.configure("Gpt.Treeview.Heading", background=CARD, foreground=BLUE, relief="flat", font=("Segoe UI", 9, "bold"))
+        style.map("Gpt.Treeview", background=[("selected", "#1D4ED8")], foreground=[("selected", "#FFFFFF")])
+
+        cols = ("target", "dir", "name", "size", "speed", "time")
+        tree = ttk.Treeview(win, columns=cols, show="headings", style="Gpt.Treeview")
+        for col_id, col_lbl, col_w in [
+            ("target", "Device", 76),
+            ("dir", "Type", 82),
+            ("name", "File Name", 280),
+            ("size", "Size", 86),
+            ("speed", "Speed", 90),
+            ("time", "Time", 66),
+        ]:
+            tree.heading(col_id, text=col_lbl)
+            tree.column(col_id, width=col_w, anchor="w")
+        tree.pack(fill="both", expand=True, padx=16, pady=(0, 14))
+
+        row_paths: dict[str, str] = {}
+        for h in state.transfer_history:
+            iid = tree.insert(
+                "",
+                "end",
+                values=(
+                    "Phone",
+                    h.get("kind", "").title(),
+                    h.get("filename", ""),
+                    format_size_short(int(h.get("size", 0))),
+                    format_speed(float(h.get("speed_bps", 0.0))),
+                    h.get("ts", ""),
+                ),
+            )
+            row_paths[iid] = h.get("path", "")
+        for h in state.tv_transfer_history:
+            iid = tree.insert(
+                "",
+                "end",
+                values=(
+                    "TV",
+                    f"{h.get('kind', '').title()} ({h.get('status', '')})",
+                    h.get("filename", ""),
+                    format_size_short(int(h.get("size", 0))),
+                    format_speed(float(h.get("speed_bps", 0.0))),
+                    h.get("ts", ""),
+                ),
+            )
+            row_paths[iid] = h.get("path", "")
+
+        def on_dbl(_e):
+            sel = tree.selection()
+            if sel:
+                p = row_paths.get(sel[0], "")
+                if p and os.path.exists(p):
+                    open_path_directly(p)
+
+        tree.bind("<Double-1>", on_dbl)
+
+    view_all_hist_btn.configure(command=open_history_queue_dialog)
+
+    def discover_tv_companions() -> list[dict]:
+        found: dict[str, dict] = {}
+        # 1) Send active UDP discovery probe on port 58766
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            sock.settimeout(0.6)
+            targets = ["255.255.255.255"]
+            for ip in get_local_ips():
+                parts = ip.split(".")
+                if len(parts) == 4:
+                    targets.append(f"{parts[0]}.{parts[1]}.{parts[2]}.255")
+            for dst in set(targets):
+                try:
+                    sock.sendto(DISCOVER_MAGIC, (dst, UDP_DISCOVERY_PORT))
+                except OSError:
+                    pass
+            end_ts = time.monotonic() + 0.85
+            while time.monotonic() < end_ts:
+                try:
+                    data, addr = sock.recvfrom(4096)
+                    info = json.loads(data.decode("utf-8", errors="ignore"))
+                    if info.get("service") == "gpt_remote_tv":
+                        host_ip = str(info.get("host") or addr[0]).strip()
+                        if host_ip:
+                            found[host_ip] = info
+                except socket.timeout:
+                    break
+                except Exception:
+                    pass
+            sock.close()
+        except Exception:
+            pass
+        # 2) Listen briefly for TV beacon broadcasts on port 58769
+        try:
+            bsock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            bsock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            bsock.bind(("0.0.0.0", TV_BEACON_PORT))
+            bsock.settimeout(0.55)
+            try:
+                data, addr = bsock.recvfrom(4096)
+                info = json.loads(data.decode("utf-8", errors="ignore"))
+                if info.get("service") == "gpt_remote_tv":
+                    host_ip = str(info.get("host") or addr[0]).strip()
+                    if host_ip:
+                        found[host_ip] = info
+            except Exception:
+                pass
+            bsock.close()
+        except Exception:
+            pass
+        return list(found.values())
+
+    tv_win_ref: dict[str, tk.Toplevel | None] = {"win": None}
+
+    def open_connect_tv_dialog():
+        existing = tv_win_ref["win"]
+        if existing and existing.winfo_exists():
+            existing.deiconify()
+            existing.lift()
+            return
+
+        tv_win = tk.Toplevel(root)
+        tv_win.title("Connect TV — Two-Way File Share & Storage Explorer")
+        tv_win.geometry("880x620")
+        tv_win.minsize(780, 540)
+        tv_win.configure(bg=BG)
+        tv_win_ref["win"] = tv_win
+
+        style = ttk.Style(tv_win)
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure("Tv.Treeview", background=ELEV, foreground=TXT, fieldbackground=ELEV, borderwidth=0, rowheight=27)
+        style.configure("Tv.Treeview.Heading", background=CARD, foreground=BLUE, relief="flat", font=("Segoe UI", 9, "bold"))
+        style.map("Tv.Treeview", background=[("selected", "#0369A1")], foreground=[("selected", "#FFFFFF")])
+        style.configure("Tv.TNotebook", background=BG, borderwidth=0)
+        style.configure("Tv.TNotebook.Tab", background=CARD, foreground=SUB, padding=(14, 6), font=("Segoe UI", 9, "bold"))
+        style.map("Tv.TNotebook.Tab", background=[("selected", ELEV)], foreground=[("selected", BLUE)])
+
+        tv_ip_var = tk.StringVar(value=state.tv_host)
+        tv_code_var = tk.StringVar(value=state.tv_pair_code)
+        tv_status_var = tk.StringVar(value="Enter TV Wi-Fi IP & Pair Code or wait for auto-discovery...")
+        tv_path_var = tk.StringVar(value="/storage/emulated/0")
+        tv_save_var = tk.StringVar(value=f"Download to: {state.shared_dir}")
+        tv_prog_var = tk.StringVar(value="Idle")
+        tv_pct_var = tk.StringVar(value="")
+
+        tv_entries_map: dict[str, dict] = {}
+        tv_apps_map: dict[str, dict] = {}
+        discovered_by_label: dict[str, dict] = {}
+
+        # Top Bar: Title + Send Files to TV + View All
+        top_bar = tk.Frame(tv_win, bg=BG)
+        top_bar.pack(fill="x", padx=16, pady=(12, 8))
+        tk.Label(top_bar, text="Connect Android TV", bg=BG, fg=TXT, font=("Segoe UI", 16, "bold")).pack(side="left")
+
+        top_actions = tk.Frame(top_bar, bg=BG)
+        top_actions.pack(side="right")
+
+        send_tv_btn = tk.Button(
+            top_actions,
+            text="Send Files to TV",
+            bg=ORANGE,
+            fg="#FFFFFF",
+            activebackground="#E05D00",
+            activeforeground="#FFFFFF",
+            relief="flat",
+            font=("Segoe UI", 9, "bold"),
+            padx=14,
+            pady=6,
+            cursor="hand2",
+        )
+        send_tv_btn.pack(side="left", padx=(0, 8))
+
+        tk.Button(
+            top_actions,
+            text="View All History",
+            command=open_history_queue_dialog,
+            bg=ELEV,
+            fg=BLUE,
+            relief="flat",
+            font=("Segoe UI", 9, "bold"),
+            padx=10,
+            pady=6,
+            cursor="hand2",
+        ).pack(side="left")
+
+        # Connection Card
+        conn_f = tk.Frame(tv_win, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        conn_f.pack(fill="x", padx=16, pady=(0, 8))
+
+        row1 = tk.Frame(conn_f, bg=CARD)
+        row1.pack(fill="x", padx=12, pady=(10, 6))
+        tk.Label(row1, text="TV Wi-Fi IP:", bg=CARD, fg=SUB, font=("Segoe UI", 9, "bold")).pack(side="left")
+        ip_entry = tk.Entry(row1, textvariable=tv_ip_var, width=18, bg=ELEV, fg=TXT, insertbackground=TXT, relief="flat", font=("Segoe UI", 10))
+        ip_entry.pack(side="left", padx=(6, 12), ipady=4)
+
+        tk.Label(row1, text="Pair Code:", bg=CARD, fg=SUB, font=("Segoe UI", 9, "bold")).pack(side="left")
+        code_entry = tk.Entry(row1, textvariable=tv_code_var, width=10, bg=ELEV, fg=TXT, insertbackground=TXT, relief="flat", font=("Segoe UI", 10))
+        code_entry.pack(side="left", padx=(6, 12), ipady=4)
+
+        connect_btn = tk.Button(
+            row1,
+            text="Connect / Refresh",
+            bg="#0284C7",
+            fg="#FFFFFF",
+            activebackground="#0369A1",
+            activeforeground="#FFFFFF",
+            relief="flat",
+            font=("Segoe UI", 9, "bold"),
+            padx=12,
+            pady=4,
+            cursor="hand2",
+        )
+        connect_btn.pack(side="left", padx=(0, 8))
+
+        scan_btn = tk.Button(
+            row1,
+            text="Auto-Find TV",
+            bg=ELEV,
+            fg=BLUE,
+            relief="flat",
+            font=("Segoe UI", 9, "bold"),
+            padx=10,
+            pady=4,
+            cursor="hand2",
+        )
+        scan_btn.pack(side="left")
+
+        row_disc = tk.Frame(conn_f, bg=CARD)
+        row_disc.pack(fill="x", padx=12, pady=(0, 8))
+        disc_var = tk.StringVar(value="Detected TVs on Wi-Fi appear here")
+        disc_menu = ttk.Combobox(row_disc, textvariable=disc_var, state="readonly", width=36)
+        disc_menu.pack(side="left")
+        status_lbl = tk.Label(row_disc, textvariable=tv_status_var, bg=CARD, fg=GREEN, font=("Segoe UI", 9))
+        status_lbl.pack(side="left", padx=(12, 0))
+
+        # Helper to make friendly error message (prevents confusing raw WinError 10060 popups)
+        def friendly_net_error(exc: Exception) -> str:
+            msg = str(exc)
+            if "10060" in msg or "timed out" in msg.lower():
+                return "Connection timed out — ensure TV & PC are on same Wi-Fi and GPT Remote TV is open."
+            if "401" in msg or "unauthorized" in msg.lower():
+                return "Invalid Pair Code — check the 6-digit code shown on TV."
+            if "10061" in msg or "refused" in msg.lower():
+                return "Connection refused — open GPT Remote TV app on your TV first."
+            return f"Network error: {msg}"
+
+        def tv_request_json(path_and_query: str, timeout_s: float = 4.0) -> dict:
+            host = tv_ip_var.get().strip()
+            token = tv_code_var.get().strip()
+            if not host:
+                raise RuntimeError("Enter TV Wi-Fi IP first.")
+            req = urllib.request.Request(
+                f"http://{host}:{FILE_HTTP_PORT}{path_and_query}",
+                headers={"X-Auth-Token": token},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                if exc.code == 401:
+                    raise RuntimeError("HTTP 401 Unauthorized: Wrong Pair Code.")
+                raise RuntimeError(f"HTTP {exc.code}: {exc.reason}")
+
+        # Notebook Tabs: Storage Explorer | TV Apps (.apk) | TV Transfer History
+        nb = ttk.Notebook(tv_win, style="Tv.TNotebook")
+        nb.pack(fill="both", expand=True, padx=16, pady=(0, 6))
+
+        tab_storage = tk.Frame(nb, bg=BG)
+        tab_apps = tk.Frame(nb, bg=BG)
+        tab_hist = tk.Frame(nb, bg=BG)
+        nb.add(tab_storage, text="  TV Storage Explorer  ")
+        nb.add(tab_apps, text="  Installed TV Apps (.apk)  ")
+        nb.add(tab_hist, text="  TV Sent / Received History  ")
+
+        # --- Tab 1: TV Storage Explorer ---
+        nav_bar = tk.Frame(tab_storage, bg=CARD)
+        nav_bar.pack(fill="x", pady=(6, 6))
+        up_btn = tk.Button(nav_bar, text="Up ↑", bg=ELEV, fg=TXT, relief="flat", font=("Segoe UI", 8, "bold"), padx=10, pady=4, cursor="hand2")
+        up_btn.pack(side="left", padx=(6, 6), pady=4)
+        home_btn = tk.Button(nav_bar, text="TV Home", bg=ELEV, fg=BLUE, relief="flat", font=("Segoe UI", 8, "bold"), padx=10, pady=4, cursor="hand2")
+        home_btn.pack(side="left", padx=(0, 8), pady=4)
+        tk.Label(nav_bar, textvariable=tv_path_var, bg=CARD, fg=TXT, font=("Segoe UI", 9), anchor="w").pack(side="left", fill="x", expand=True)
+
+        storage_wrap = tk.Frame(tab_storage, bg=ELEV)
+        storage_wrap.pack(fill="both", expand=True)
+        storage_tree = ttk.Treeview(
+            storage_wrap,
+            columns=("kind", "size"),
+            show="tree headings",
+            selectmode="extended",
+            style="Tv.Treeview",
+        )
+        storage_tree.heading("#0", text="Name (Double-click folder to open)")
+        storage_tree.heading("kind", text="Type")
+        storage_tree.heading("size", text="Size")
+        storage_tree.column("#0", width=480, anchor="w")
+        storage_tree.column("kind", width=110, anchor="w")
+        storage_tree.column("size", width=120, anchor="e")
+        st_scroll = tk.Scrollbar(storage_wrap, orient="vertical", command=storage_tree.yview)
+        storage_tree.configure(yscrollcommand=st_scroll.set)
+        storage_tree.pack(side="left", fill="both", expand=True)
+        st_scroll.pack(side="right", fill="y")
+
+        # --- Tab 2: Installed TV Apps ---
+        apps_bar = tk.Frame(tab_apps, bg=CARD)
+        apps_bar.pack(fill="x", pady=(6, 6))
+        load_apps_btn = tk.Button(apps_bar, text="Refresh TV Apps", bg=ELEV, fg=BLUE, relief="flat", font=("Segoe UI", 8, "bold"), padx=12, pady=4, cursor="hand2")
+        load_apps_btn.pack(side="left", padx=6, pady=4)
+        tk.Label(apps_bar, text="Select TV app(s) and click Download Selected below to pull APK to PC", bg=CARD, fg=SUB, font=("Segoe UI", 9)).pack(side="left", padx=8)
+
+        apps_wrap = tk.Frame(tab_apps, bg=ELEV)
+        apps_wrap.pack(fill="both", expand=True)
+        apps_tree = ttk.Treeview(
+            apps_wrap,
+            columns=("package", "size"),
+            show="tree headings",
+            selectmode="extended",
+            style="Tv.Treeview",
+        )
+        apps_tree.heading("#0", text="App Name")
+        apps_tree.heading("package", text="Package ID")
+        apps_tree.heading("size", text="APK Size")
+        apps_tree.column("#0", width=260, anchor="w")
+        apps_tree.column("package", width=330, anchor="w")
+        apps_tree.column("size", width=120, anchor="e")
+        ap_scroll = tk.Scrollbar(apps_wrap, orient="vertical", command=apps_tree.yview)
+        apps_tree.configure(yscrollcommand=ap_scroll.set)
+        apps_tree.pack(side="left", fill="both", expand=True)
+        ap_scroll.pack(side="right", fill="y")
+
+        # --- Tab 3: TV Transfer History ---
+        hist_wrap = tk.Frame(tab_hist, bg=ELEV)
+        hist_wrap.pack(fill="both", expand=True, pady=(6, 0))
+        tv_hist_tree = ttk.Treeview(
+            hist_wrap,
+            columns=("dir", "size", "speed", "status", "time"),
+            show="tree headings",
+            style="Tv.Treeview",
+        )
+        tv_hist_tree.heading("#0", text="File")
+        tv_hist_tree.heading("dir", text="Direction")
+        tv_hist_tree.heading("size", text="Size")
+        tv_hist_tree.heading("speed", text="Speed")
+        tv_hist_tree.heading("status", text="Status")
+        tv_hist_tree.heading("time", text="Time")
+        tv_hist_tree.column("#0", width=290, anchor="w")
+        tv_hist_tree.column("dir", width=90, anchor="w")
+        tv_hist_tree.column("size", width=90, anchor="e")
+        tv_hist_tree.column("speed", width=95, anchor="e")
+        tv_hist_tree.column("status", width=110, anchor="w")
+        tv_hist_tree.column("time", width=65, anchor="w")
+        tv_hist_tree.pack(fill="both", expand=True)
+
+        def refresh_tv_hist_view():
+            if not tv_win.winfo_exists():
+                return
+            for item in tv_hist_tree.get_children():
+                tv_hist_tree.delete(item)
+            for h in state.tv_transfer_history:
+                tv_hist_tree.insert(
+                    "",
+                    "end",
+                    text=h.get("filename", ""),
+                    values=(
+                        h.get("kind", "").title(),
+                        format_size_short(int(h.get("size", 0))),
+                        format_speed(float(h.get("speed_bps", 0.0))),
+                        h.get("status", ""),
+                        h.get("ts", ""),
+                    ),
+                )
+
+        refresh_tv_hist_view()
+
+        # Footer: Progress + Download Location + Download Selected
+        ftr = tk.Frame(tv_win, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        ftr.pack(fill="x", padx=16, pady=(4, 14))
+
+        ftr_top = tk.Frame(ftr, bg=CARD)
+        ftr_top.pack(fill="x", padx=12, pady=(8, 4))
+        tk.Label(ftr_top, textvariable=tv_prog_var, bg=CARD, fg=TXT, font=("Segoe UI", 9, "bold")).pack(side="left")
+        tk.Label(ftr_top, textvariable=tv_pct_var, bg=CARD, fg=ORANGE, font=("Segoe UI", 10, "bold")).pack(side="right")
+
+        tv_pb = tk.Canvas(ftr, height=10, bg=ELEV, highlightthickness=0)
+        tv_pb.pack(fill="x", padx=12, pady=(0, 8))
+
+        def draw_tv_pb(frac: float, active: bool):
+            if not tv_win.winfo_exists():
+                return
+            tv_pb.delete("all")
+            w = max(300, tv_pb.winfo_width())
+            fw = max(0, min(w, int(w * frac)))
+            tv_pb.create_rectangle(0, 0, w, 10, fill=ELEV, outline="")
+            if fw > 0:
+                tv_pb.create_rectangle(0, 0, fw, 10, fill=ORANGE if active else GREEN, outline="")
+
+        ftr_bot = tk.Frame(ftr, bg=CARD)
+        ftr_bot.pack(fill="x", padx=12, pady=(0, 10))
+        tk.Label(ftr_bot, textvariable=tv_save_var, bg=CARD, fg=SUB, font=("Segoe UI", 8)).pack(side="left")
+
+        def change_tv_save_dir():
+            choose_download_folder()
+            tv_save_var.set(f"Download to: {state.shared_dir}")
+
+        tk.Button(ftr_bot, text="Change Folder", command=change_tv_save_dir, bg=ELEV, fg=BLUE, relief="flat", font=("Segoe UI", 8, "bold"), padx=8, pady=4, cursor="hand2").pack(side="left", padx=(8, 6))
+        tk.Button(ftr_bot, text="Open Folder", command=open_shared_folder, bg=ELEV, fg=TXT, relief="flat", font=("Segoe UI", 8, "bold"), padx=8, pady=4, cursor="hand2").pack(side="left")
+
+        dl_sel_btn = tk.Button(
+            ftr_bot,
+            text="Download Selected from TV",
+            bg="#0EA5E9",
+            fg="#062033",
+            activebackground="#0284C7",
+            activeforeground="#FFFFFF",
+            relief="flat",
+            font=("Segoe UI", 9, "bold"),
+            padx=14,
+            pady=5,
+            cursor="hand2",
+        )
+        dl_sel_btn.pack(side="right")
+
+        def browse_tv(path: str = ""):
+            tv_status_var.set("Loading TV folder...")
+            status_lbl.configure(fg=BLUE)
+
+            def worker():
+                try:
+                    data = tv_request_json(f"/browse?path={urllib.parse.quote(path)}", timeout_s=4.5)
+                    state.tv_host = tv_ip_var.get().strip()
+                    state.tv_pair_code = tv_code_var.get().strip()
+                    save_pc_config({"tv_host": state.tv_host, "tv_pair_code": state.tv_pair_code})
+
+                    def apply():
+                        if not tv_win.winfo_exists():
+                            return
+                        tv_path_var.set(data.get("path", path or "/storage/emulated/0"))
+                        tv_entries_map.clear()
+                        for iid in storage_tree.get_children():
+                            storage_tree.delete(iid)
+                        for entry in data.get("entries", []):
+                            is_d = bool(entry.get("is_dir"))
+                            sz_txt = "" if is_d else format_size_short(int(entry.get("size", 0)))
+                            tp_txt = "Folder" if is_d else (os.path.splitext(entry.get("name", ""))[1].upper().lstrip(".") or "File")
+                            iid = storage_tree.insert("", "end", text=("📁 " if is_d else "📄 ") + entry.get("name", ""), values=(tp_txt, sz_txt))
+                            tv_entries_map[iid] = entry
+                        tv_status_var.set(f"Connected to TV ({state.tv_host}) • {len(tv_entries_map)} items")
+                        status_lbl.configure(fg=GREEN)
+
+                    tv_win.after(0, apply)
+                except Exception as exc:
+                    msg = friendly_net_error(exc)
+                    tv_win.after(0, lambda m=msg: (tv_status_var.set(m), status_lbl.configure(fg="#F87171")))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def load_tv_apps():
+            tv_status_var.set("Loading installed TV apps...")
+            status_lbl.configure(fg=BLUE)
+
+            def worker():
+                try:
+                    data = tv_request_json("/tv-apps", timeout_s=6.0)
+
+                    def apply():
+                        if not tv_win.winfo_exists():
+                            return
+                        tv_apps_map.clear()
+                        for iid in apps_tree.get_children():
+                            apps_tree.delete(iid)
+                        for app in data.get("apps", []):
+                            sz_txt = format_size_short(int(app.get("size", 0)))
+                            iid = apps_tree.insert("", "end", text=app.get("name", ""), values=(app.get("package", ""), sz_txt))
+                            tv_apps_map[iid] = app
+                        tv_status_var.set(f"Loaded {len(tv_apps_map)} installed TV apps")
+                        status_lbl.configure(fg=GREEN)
+
+                    tv_win.after(0, apply)
+                except Exception as exc:
+                    msg = friendly_net_error(exc)
+                    tv_win.after(0, lambda m=msg: (tv_status_var.set(m), status_lbl.configure(fg="#F87171")))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def do_connect_tv():
+            browse_tv("")
+            if str(nb.select()) == str(tab_apps):
+                load_tv_apps()
+
+        def do_scan_tv():
+            tv_status_var.set("Scanning Wi-Fi for Android TV...")
+            status_lbl.configure(fg=BLUE)
+
+            def worker():
+                tvs = discover_tv_companions()
+
+                def apply():
+                    if not tv_win.winfo_exists():
+                        return
+                    discovered_by_label.clear()
+                    labels = []
+                    for info in tvs:
+                        lbl = f"{info.get('name', 'Android TV')} ({info.get('host', '')})"
+                        discovered_by_label[lbl] = info
+                        labels.append(lbl)
+                    disc_menu["values"] = labels
+                    if labels:
+                        first_info = discovered_by_label[labels[0]]
+                        disc_var.set(labels[0])
+                        if not tv_ip_var.get().strip():
+                            tv_ip_var.set(str(first_info.get("host", "")).strip())
+                        if first_info.get("token") and not tv_code_var.get().strip():
+                            tv_code_var.set(str(first_info.get("token", "")).strip())
+                        tv_status_var.set(f"Found {len(labels)} TV(s) on Wi-Fi")
+                        status_lbl.configure(fg=GREEN)
+                        if tv_ip_var.get().strip() and tv_code_var.get().strip():
+                            browse_tv("")
+                    else:
+                        tv_status_var.set("No TV auto-detected yet — enter IP & Pair Code from TV screen.")
+                        status_lbl.configure(fg="#FBBF24")
+
+                tv_win.after(0, apply)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def on_pick_disc(_e=None):
+            info = discovered_by_label.get(disc_var.get())
+            if info:
+                tv_ip_var.set(str(info.get("host", "")).strip())
+                if info.get("token"):
+                    tv_code_var.set(str(info.get("token", "")).strip())
+                browse_tv("")
+
+        disc_menu.bind("<<ComboboxSelected>>", on_pick_disc)
+
+        def on_storage_double_click(_e=None):
+            sel = storage_tree.selection()
+            if not sel:
+                return
+            entry = tv_entries_map.get(sel[0])
+            if entry and entry.get("is_dir"):
+                browse_tv(str(entry.get("path", "")))
+
+        storage_tree.bind("<Double-1>", on_storage_double_click)
+        up_btn.configure(command=lambda: browse_tv(os.path.dirname(tv_path_var.get().rstrip("/")) or "/storage/emulated/0"))
+        home_btn.configure(command=lambda: browse_tv(""))
+        connect_btn.configure(command=do_connect_tv)
+        scan_btn.configure(command=do_scan_tv)
+        load_apps_btn.configure(command=load_tv_apps)
+
+        def send_files_to_tv_worker():
+            host = tv_ip_var.get().strip()
+            token = tv_code_var.get().strip()
+            if not host or not token:
+                messagebox.showwarning("Connect TV", "Enter TV Wi-Fi IP and Pair Code first.", parent=tv_win)
+                return
+            picked = filedialog.askopenfilenames(title="Select file(s) to send to Android TV", parent=tv_win)
+            if not picked:
+                return
+            files = list(picked)
+
+            def worker():
+                for src in files:
+                    name = os.path.basename(src)
+                    safe = sanitize_filename(name)
+                    total_sz = max(1, os.path.getsize(src))
+                    sid = uuid.uuid4().hex[:12]
+                    t0 = time.monotonic()
+                    last_ui = t0
+                    sent = 0
+                    conn = None
+                    try:
+                        tv_win.after(0, lambda n=safe: (tv_prog_var.set(f"Sending to TV: {n}"), tv_pct_var.set("0%"), draw_tv_pb(0.0, True)))
+                        conn = http.client.HTTPConnection(host, FILE_HTTP_PORT, timeout=30.0)
+                        q_name = urllib.parse.quote(safe)
+                        conn.putrequest("POST", f"/upload?name={q_name}&session={sid}&total={total_sz}")
+                        conn.putheader("X-Auth-Token", token)
+                        conn.putheader("X-Filename", q_name)
+                        conn.putheader("Content-Length", str(total_sz))
+                        conn.putheader("Connection", "close")
+                        conn.endheaders()
+                        with open(src, "rb") as fh:
+                            while True:
+                                chunk = fh.read(1024 * 1024)
+                                if not chunk:
+                                    break
+                                conn.send(chunk)
+                                sent += len(chunk)
+                                now = time.monotonic()
+                                if now - last_ui >= 0.2 or sent >= total_sz:
+                                    last_ui = now
+                                    spd = sent / max(0.001, now - t0)
+                                    frac = sent / float(total_sz)
+                                    tv_win.after(
+                                        0,
+                                        lambda f=frac, sp=spd, n=safe: (
+                                            tv_prog_var.set(f"Sending {n} • {format_speed(sp)}"),
+                                            tv_pct_var.set(f"{int(f * 100)}%"),
+                                            draw_tv_pb(f, True),
+                                        ),
+                                    )
+                        resp = conn.getresponse()
+                        resp.read()
+                        if resp.status == 401:
+                            raise RuntimeError("HTTP 401 Unauthorized: Wrong Pair Code.")
+                        if resp.status >= 400:
+                            raise RuntimeError(f"TV returned HTTP {resp.status}")
+                        spd = total_sz / max(0.001, time.monotonic() - t0)
+                        state.record_tv_history("sent", safe, total_sz, src, spd, "Sent to TV")
+                        tv_win.after(
+                            0,
+                            lambda sp=spd, n=safe: (
+                                tv_prog_var.set(f"Sent to TV: {n} ({format_speed(sp)})"),
+                                tv_pct_var.set("100%"),
+                                draw_tv_pb(1.0, False),
+                                refresh_tv_hist_view(),
+                            ),
+                        )
+                    except Exception as exc:
+                        msg = friendly_net_error(exc)
+                        state.record_tv_history("sent", safe, sent, src, 0.0, "Failed")
+                        tv_win.after(0, lambda m=msg: (tv_prog_var.set(m), tv_pct_var.set("ERR"), draw_tv_pb(0.0, False), refresh_tv_hist_view()))
+                    finally:
+                        if conn is not None:
+                            try:
+                                conn.close()
+                            except Exception:
+                                pass
+                tv_win.after(0, lambda: browse_tv(tv_path_var.get()))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def download_selected_from_tv():
+            host = tv_ip_var.get().strip()
+            token = tv_code_var.get().strip()
+            if not host or not token:
+                messagebox.showwarning("Connect TV", "Connect to TV first.", parent=tv_win)
+                return
+
+            active_tab = str(nb.select())
+            jobs: list[tuple[str, str]] = []  # (url_path, out_filename)
+            if active_tab == str(tab_apps):
+                for iid in apps_tree.selection():
+                    app = tv_apps_map.get(iid)
+                    if app:
+                        pkg = str(app.get("package", ""))
+                        apk_name = sanitize_filename(f"{app.get('name', pkg)}.apk")
+                        jobs.append((f"/download?pkg={urllib.parse.quote(pkg)}", apk_name))
+            else:
+                for iid in storage_tree.selection():
+                    entry = tv_entries_map.get(iid)
+                    if entry and not entry.get("is_dir"):
+                        rpath = str(entry.get("path", ""))
+                        fname = sanitize_filename(str(entry.get("name", "tv_file.bin")))
+                        jobs.append((f"/download?path={urllib.parse.quote(rpath)}", fname))
+
+            if not jobs:
+                messagebox.showinfo("Select Files", "Select one or more files or TV apps first.", parent=tv_win)
+                return
+
+            def worker():
+                os.makedirs(state.shared_dir, exist_ok=True)
+                for url_path, out_name in jobs:
+                    conn = None
+                    done = 0
+                    total_sz = 0
+                    dest_path = unique_target_path(state.shared_dir, out_name)
+                    t0 = time.monotonic()
+                    last_ui = t0
+                    try:
+                        tv_win.after(0, lambda n=out_name: (tv_prog_var.set(f"Downloading from TV: {n}"), tv_pct_var.set("0%"), draw_tv_pb(0.0, True)))
+                        conn = http.client.HTTPConnection(host, FILE_HTTP_PORT, timeout=30.0)
+                        conn.request("GET", url_path, headers={"X-Auth-Token": token})
+                        resp = conn.getresponse()
+                        if resp.status == 401:
+                            raise RuntimeError("HTTP 401 Unauthorized: Wrong Pair Code.")
+                        if resp.status >= 400:
+                            raise RuntimeError(f"TV returned HTTP {resp.status}")
+                        total_sz = int(resp.getheader("Content-Length") or "0")
+                        with open(dest_path, "wb") as out_fh:
+                            while True:
+                                chunk = resp.read(1024 * 1024)
+                                if not chunk:
+                                    break
+                                out_fh.write(chunk)
+                                done += len(chunk)
+                                now = time.monotonic()
+                                if now - last_ui >= 0.18 or (total_sz > 0 and done >= total_sz):
+                                    last_ui = now
+                                    spd = done / max(0.001, now - t0)
+                                    frac = (done / float(total_sz)) if total_sz > 0 else 0.5
+                                    tv_win.after(
+                                        0,
+                                        lambda f=frac, sp=spd, n=out_name: (
+                                            tv_prog_var.set(f"Downloading {n} • {format_speed(sp)}"),
+                                            tv_pct_var.set(f"{int(f * 100)}%"),
+                                            draw_tv_pb(f, True),
+                                        ),
+                                    )
+                        spd = done / max(0.001, time.monotonic() - t0)
+                        saved_name = os.path.basename(dest_path)
+                        state.record_tv_history("received", saved_name, done, dest_path, spd, "Saved to PC")
+                        state.record_history("received", saved_name, done, dest_path, spd)
+                        tv_win.after(
+                            0,
+                            lambda sp=spd, n=saved_name: (
+                                tv_prog_var.set(f"Saved: {n} ({format_speed(sp)})"),
+                                tv_pct_var.set("100%"),
+                                draw_tv_pb(1.0, False),
+                                refresh_tv_hist_view(),
+                            ),
+                        )
+                    except Exception as exc:
+                        if os.path.isfile(dest_path) and done == 0:
+                            try:
+                                os.remove(dest_path)
+                            except OSError:
+                                pass
+                        msg = friendly_net_error(exc)
+                        state.record_tv_history("received", out_name, done, dest_path, 0.0, "Failed")
+                        tv_win.after(0, lambda m=msg: (tv_prog_var.set(m), tv_pct_var.set("ERR"), draw_tv_pb(0.0, False), refresh_tv_hist_view()))
+                    finally:
+                        if conn is not None:
+                            try:
+                                conn.close()
+                            except Exception:
+                                pass
+                root.after(0, refresh_files)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        send_tv_btn.configure(command=send_files_to_tv_worker)
+        dl_sel_btn.configure(command=download_selected_from_tv)
+
+        def on_tab_changed(_e=None):
+            if str(nb.select()) == str(tab_apps) and not tv_apps_map and tv_ip_var.get().strip() and tv_code_var.get().strip():
+                load_tv_apps()
+
+        nb.bind("<<NotebookTabChanged>>", on_tab_changed)
+        do_scan_tv()
+
     tk.Button(
         btn_row,
-        text="+ Share File",
-        command=add_files_to_share,
+        text="Send to Phone",
+        command=send_files_to_phone,
         bg=ORANGE,
         fg="#FFFFFF",
         activebackground="#E05D00",
@@ -2307,15 +3210,56 @@ def run_windows_desktop_app(
         padx=12,
         pady=5,
         cursor="hand2",
+    ).pack(side="left", padx=(0, 8))
+
+    tk.Button(
+        btn_row,
+        text="Connect TV",
+        command=open_connect_tv_dialog,
+        bg="#0284C7",
+        fg="#FFFFFF",
+        activebackground="#0369A1",
+        activeforeground="#FFFFFF",
+        relief="flat",
+        font=("Segoe UI", 9, "bold"),
+        padx=12,
+        pady=5,
+        cursor="hand2",
     ).pack(side="left")
 
+    folder_row = tk.Frame(file_card, bg=CARD)
+    folder_row.pack(fill="x", padx=16, pady=(0, 8))
     tk.Label(
-        file_card,
-        text="Downloads/GptRemote   •   Double-click any file to open",
+        folder_row,
+        textvariable=folder_bar_var,
         bg=CARD,
         fg=SUB,
         font=("Segoe UI", 8),
-    ).pack(anchor="w", padx=16, pady=(0, 8))
+    ).pack(side="left")
+    tk.Button(
+        folder_row,
+        text="Change Folder",
+        command=choose_download_folder,
+        bg=ELEV,
+        fg=BLUE,
+        relief="flat",
+        font=("Segoe UI", 8, "bold"),
+        padx=8,
+        pady=2,
+        cursor="hand2",
+    ).pack(side="right", padx=(6, 0))
+    tk.Button(
+        folder_row,
+        text="Open Folder",
+        command=open_shared_folder,
+        bg=ELEV,
+        fg=TXT,
+        relief="flat",
+        font=("Segoe UI", 8, "bold"),
+        padx=8,
+        pady=2,
+        cursor="hand2",
+    ).pack(side="right")
 
     files_list_wrap.pack(fill="both", expand=True, padx=16, pady=(0, 14))
 

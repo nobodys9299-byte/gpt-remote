@@ -42,11 +42,15 @@ import com.gptremote.mitv.wifi.HostedMediaItem
 import com.gptremote.mitv.wifi.PhoneShareServer
 import com.gptremote.mitv.wifi.ScreenCastService
 import com.gptremote.mitv.wifi.SharedPcFile
-import com.gptremote.mitv.wifi.GoogleHomeClient
+import com.gptremote.mitv.wifi.BulbDynamicEffect
+import com.gptremote.mitv.wifi.BulbSceneConfig
+import com.gptremote.mitv.wifi.BulbScheduleItem
+import com.gptremote.mitv.wifi.DownloadLocationManager
 import com.gptremote.mitv.wifi.TuyaCloudClient
 import com.gptremote.mitv.wifi.SmartBulbClient
 import com.gptremote.mitv.wifi.SmartTvProtocol
 import com.gptremote.mitv.wifi.SmartTvWebSocketClient
+import com.gptremote.mitv.wifi.TvBrowseEntry
 import com.gptremote.mitv.wifi.TvCertificateManager
 import com.gptremote.mitv.wifi.WifiPcRemoteClient
 import com.gptremote.mitv.wifi.WifiTvRemoteClient
@@ -82,9 +86,8 @@ class RemoteRepository(context: Context) {
     private val wifiTvClient = WifiTvRemoteClient(certManager)
     private val smartTvWsClient = SmartTvWebSocketClient(appContext)
     private val wifiPcClient = WifiPcRemoteClient()
-    val googleHomeClient = GoogleHomeClient(appContext)
     val tuyaCloudClient = TuyaCloudClient(appContext)
-    private val smartBulbClient = SmartBulbClient(appContext, googleHomeClient)
+    private val smartBulbClient = SmartBulbClient(appContext)
     private val phoneShareServer = PhoneShareServer(appContext)
     private val dlnaMediaCaster = DlnaMediaCaster()
 
@@ -164,7 +167,11 @@ class RemoteRepository(context: Context) {
         val tvProgress: TransferProgress?,
         val tvHistory: List<TransferHistoryItem>,
         val castTargetKind: String?,
-        val tvQueue: List<TransferQueueItem>
+        val tvQueue: List<TransferQueueItem>,
+        val browsePath: String,
+        val browseEntries: List<TvBrowseEntry>,
+        val installedApps: List<TvBrowseEntry>,
+        val isBrowsing: Boolean
     )
 
     private data class DlnaFlows(
@@ -173,21 +180,16 @@ class RemoteRepository(context: Context) {
         val activeRenderer: DiscoveredDlnaTv?
     )
 
-    private data class GoogleHomeFlows(
-        val signedIn: Boolean,
-        val status: String,
-        val accountHint: String?,
-        val lightCount: Int,
-        val lights: List<DiscoveredSmartBulb>
-    )
-
     private data class TuyaCloudFlows(
         val status: String,
         val isSyncing: Boolean,
         val syncedCount: Int,
         val clientId: String,
         val clientSecret: String,
-        val endpoint: String
+        val endpoint: String,
+        val sleepRemainingSec: Int,
+        val schedules: List<BulbScheduleItem>,
+        val downloadLabel: String
     )
 
     private val coreFlows = combine(
@@ -321,34 +323,38 @@ class RemoteRepository(context: Context) {
         DlnaFlows(list, scanning, active)
     }
 
-    private val googleHomeFlows = combine(
-        googleHomeClient.isSignedIn,
-        googleHomeClient.statusText,
-        googleHomeClient.accountHint,
-        googleHomeClient.homeLights
-    ) { signedIn, status, hint, lights ->
-        GoogleHomeFlows(
-            signedIn = signedIn,
-            status = status,
-            accountHint = hint,
-            lightCount = lights.size,
-            lights = lights
-        )
-    }
-
     private val tuyaCloudFlows = combine(
         tuyaCloudClient.statusText,
         tuyaCloudClient.isSyncing,
-        tuyaCloudClient.syncedDevices
-    ) { status, syncing, devices ->
+        tuyaCloudClient.syncedDevices,
+        smartBulbClient.sleepRemainingSeconds,
+        smartBulbClient.schedules,
+        DownloadLocationManager.locationLabel
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val devices = values[2] as List<TuyaCloudClient.TuyaDeviceInfo>
+        @Suppress("UNCHECKED_CAST")
+        val schedules = values[4] as List<BulbScheduleItem>
         TuyaCloudFlows(
-            status = status,
-            isSyncing = syncing,
+            status = values[0] as String,
+            isSyncing = values[1] as Boolean,
             syncedCount = devices.count { it.localKey.length == 16 },
             clientId = tuyaCloudClient.getClientId(),
             clientSecret = tuyaCloudClient.getClientSecret(),
-            endpoint = tuyaCloudClient.getEndpoint()
+            endpoint = tuyaCloudClient.getEndpoint(),
+            sleepRemainingSec = values[3] as Int,
+            schedules = schedules,
+            downloadLabel = values[5] as String
         )
+    }
+
+    private val tvBrowseFlows = combine(
+        wifiPcClient.tvBrowsePath,
+        wifiPcClient.tvBrowseEntries,
+        wifiPcClient.tvInstalledApps,
+        wifiPcClient.isBrowsingTv
+    ) { path, entries, apps, browsing ->
+        Triple(path, entries to apps, browsing)
     }
 
     private val tvCompanionFlows = combine(
@@ -358,8 +364,11 @@ class RemoteRepository(context: Context) {
         wifiPcClient.tvTransferProgress,
         wifiPcClient.tvTransferHistory,
         ScreenCastService.castTargetKind,
-        wifiPcClient.tvTransferQueue
+        wifiPcClient.tvTransferQueue,
+        tvBrowseFlows
     ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val br = values[7] as Triple<String, Pair<List<TvBrowseEntry>, List<TvBrowseEntry>>, Boolean>
         @Suppress("UNCHECKED_CAST")
         TvCompanionFlows(
             discoveredTvs = values[0] as List<TvDevice.WifiPc>,
@@ -368,7 +377,11 @@ class RemoteRepository(context: Context) {
             tvProgress = values[3] as TransferProgress?,
             tvHistory = values[4] as List<TransferHistoryItem>,
             castTargetKind = values[5] as String?,
-            tvQueue = values[6] as List<TransferQueueItem>
+            tvQueue = values[6] as List<TransferQueueItem>,
+            browsePath = br.first,
+            browseEntries = br.second.first,
+            installedApps = br.second.second,
+            isBrowsing = br.third
         )
     }
 
@@ -380,7 +393,6 @@ class RemoteRepository(context: Context) {
         phoneShareFlows,
         tvCompanionFlows,
         dlnaFlows,
-        googleHomeFlows,
         tuyaCloudFlows
     ) { values ->
         val core = values[0] as CoreFlows
@@ -390,8 +402,7 @@ class RemoteRepository(context: Context) {
         val phone = values[4] as PhoneShareFlows
         val tv = values[5] as TvCompanionFlows
         val dlna = values[6] as DlnaFlows
-        val gHome = values[7] as GoogleHomeFlows
-        val tuya = values[8] as TuyaCloudFlows
+        val tuya = values[7] as TuyaCloudFlows
         val effectiveStatus = when (core.transport) {
             TransportMode.BLUETOOTH_HID -> when {
                 core.btStatus !is ConnectionStatus.Disconnected -> core.btStatus
@@ -460,19 +471,18 @@ class RemoteRepository(context: Context) {
             transferProgress = media.transferProgress,
             pcTransferQueue = media.pcQueue,
             pcTransferHistory = media.pcHistory,
-            smartBulbs = disc.bulbs + gHome.lights,
+            smartBulbs = disc.bulbs,
             isScanningBulbs = disc.isScanningBulbs,
             connectedBulb = disc.connectedBulb,
-            googleHomeSignedIn = gHome.signedIn,
-            googleHomeStatus = gHome.status,
-            googleHomeAccountEmail = gHome.accountHint,
-            googleHomeDevicesCount = gHome.lightCount,
             tuyaStatus = tuya.status,
             tuyaIsSyncing = tuya.isSyncing,
             tuyaClientId = tuya.clientId,
             tuyaClientSecret = tuya.clientSecret,
             tuyaEndpoint = tuya.endpoint,
             tuyaSyncedCount = tuya.syncedCount,
+            bulbSleepRemainingSec = tuya.sleepRemainingSec,
+            bulbSchedules = tuya.schedules,
+            downloadLocationLabel = tuya.downloadLabel,
             phoneHostQrUrl = phone.hostQrUrl,
             phoneHostSharedFiles = phone.hostedFiles,
             peerPhoneName = phone.peerName,
@@ -491,6 +501,10 @@ class RemoteRepository(context: Context) {
             discoveredTvCompanions = tv.discoveredTvs,
             connectedTvCompanion = tv.connectedTv,
             tvCompanionFiles = tv.tvFiles,
+            tvBrowsePath = tv.browsePath,
+            tvBrowseEntries = tv.browseEntries,
+            tvInstalledApps = tv.installedApps,
+            isBrowsingTv = tv.isBrowsing,
             tvTransferProgress = tv.tvProgress,
             tvTransferQueue = tv.tvQueue,
             tvTransferHistory = tv.tvHistory,
@@ -512,6 +526,7 @@ class RemoteRepository(context: Context) {
     )
 
     init {
+        DownloadLocationManager.init(appContext)
         uiState.onEach { state ->
             val connected = (state.status as? ConnectionStatus.Connected)?.device
             if (connected != null) {
@@ -609,7 +624,7 @@ class RemoteRepository(context: Context) {
         phoneShareServer.downloadFileFromPeer(fileName) { msg -> statusBanner.value = msg }
     }
 
-    fun connectFromQr(rawQr: String): String {
+    fun connectFromQr(rawQr: String, stayInPhoneShare: Boolean = false): String {
         val text = rawQr.trim()
         val parsed = runCatching { Uri.parse(text) }.getOrNull()
         val scheme = parsed?.scheme?.lowercase()
@@ -631,15 +646,17 @@ class RemoteRepository(context: Context) {
                         "phone"
                     }
                     "tv" -> {
-                        val brand = ProductCatalog.brandsFor(ProductType.SMART_TV)
-                            .firstOrNull { it.id == selectedBrand.value?.id }
-                            ?: ProductCatalog.brandsFor(ProductType.SMART_TV).first()
-                        selectedBrand.value = brand
-                        connectedBrandId.value = brand.id
+                        if (!stayInPhoneShare) {
+                            val brand = ProductCatalog.brandsFor(ProductType.SMART_TV)
+                                .firstOrNull { it.id == selectedBrand.value?.id }
+                                ?: ProductCatalog.brandsFor(ProductType.SMART_TV).first()
+                            selectedBrand.value = brand
+                            connectedBrandId.value = brand.id
+                        }
                         wifiPcClient.connectTvCompanion(ip, name, token) { msg ->
                             statusBanner.value = msg
                         }
-                        "tv"
+                        if (stayInPhoneShare) "tv_phone_share" else "tv"
                     }
                     "bulb" -> {
                         val brand = ProductCatalog.brandsFor(ProductType.SMART_BULB).first()
@@ -758,25 +775,6 @@ class RemoteRepository(context: Context) {
         statusBanner.value = "Connected to ${bulb.name}"
     }
 
-    fun signInGoogleHome(onComplete: (String) -> Unit) {
-        haptics.click()
-        googleHomeClient.signInAndRequestPermissions { msg ->
-            statusBanner.value = msg
-            onComplete(msg)
-        }
-    }
-
-    fun refreshGoogleHomeLights() {
-        haptics.click()
-        googleHomeClient.refreshLights { msg -> statusBanner.value = msg }
-    }
-
-    fun disconnectGoogleHome() {
-        haptics.click()
-        googleHomeClient.disconnectSession()
-        statusBanner.value = "Google Home disconnected."
-    }
-
     fun connectManualBulb(host: String) {
         val clean = host.trim()
         if (clean.isEmpty()) return
@@ -803,14 +801,31 @@ class RemoteRepository(context: Context) {
         )
     }
 
+    fun triggerMildHaptic() {
+        haptics.mildTick()
+    }
+
+    fun setCustomDownloadLocation(uri: Uri) {
+        haptics.click()
+        val label = DownloadLocationManager.setCustomFolderUri(appContext, uri)
+        statusBanner.value = "Download location set to $label"
+    }
+
+    fun resetDownloadLocation() {
+        haptics.click()
+        DownloadLocationManager.resetToDefault(appContext)
+        statusBanner.value = "Download location reset to Downloads/GptRemote"
+    }
+
     fun setBulbState(
         power: Boolean? = null,
         brightness: Int? = null,
         rgb: Triple<Int, Int, Int>? = null,
         tempKelvin: Int? = null,
-        irFallbackAction: String? = null
+        irFallbackAction: String? = null,
+        silent: Boolean = false
     ) {
-        haptics.click()
+        if (!silent) haptics.click()
         if (smartBulbClient.connectedBulb.value != null) {
             smartBulbClient.setState(
                 power = power,
@@ -824,9 +839,55 @@ class RemoteRepository(context: Context) {
         val brand = selectedBrand.value
         if (brand != null && irBlaster.hasIrEmitter && irFallbackAction != null) {
             irBlaster.sendApplianceCommand(brand, irFallbackAction)
-        } else {
-            statusBanner.value = "Open Connect to pair WiZ / Yeelight / Google Home bulb on local Wi-Fi."
+        } else if (!silent) {
+            statusBanner.value = "Open Connect to pair Wipro / Tuya / WiZ / Yeelight bulb on local Wi-Fi."
         }
+    }
+
+    fun runBulbScene(scene: BulbSceneConfig) {
+        haptics.click()
+        if (smartBulbClient.connectedBulb.value != null) {
+            smartBulbClient.startDynamicScene(
+                effect = scene.effect,
+                colors = scene.colors,
+                speedPct = scene.speedPct,
+                brightnessPct = scene.brightnessPct,
+                isWhiteScene = scene.isWhiteTab,
+                tempKelvin = if (scene.isWhiteTab) scene.tempKelvin else null,
+                onError = { err -> statusBanner.value = err }
+            )
+            return
+        }
+        val brand = selectedBrand.value
+        if (brand != null && irBlaster.hasIrEmitter) {
+            irBlaster.sendApplianceCommand(brand, scene.irKey)
+        } else {
+            statusBanner.value = "Connect your Smart Bulb first."
+        }
+    }
+
+    fun setBulbSleepTimer(minutes: Int) {
+        haptics.click()
+        smartBulbClient.setSleepTimer(minutes) {
+            statusBanner.value = "Sleep timer finished — bulb turned off."
+        }
+        statusBanner.value = if (minutes > 0) "Bulb sleep timer set for $minutes min" else "Sleep timer turned off"
+    }
+
+    fun addOrUpdateBulbSchedule(item: BulbScheduleItem) {
+        haptics.click()
+        smartBulbClient.addOrUpdateSchedule(item)
+        statusBanner.value = "Saved bulb schedule (${item.formatTime()})"
+    }
+
+    fun toggleBulbSchedule(id: String, enabled: Boolean) {
+        haptics.mildTick()
+        smartBulbClient.toggleSchedule(id, enabled)
+    }
+
+    fun deleteBulbSchedule(id: String) {
+        haptics.click()
+        smartBulbClient.deleteSchedule(id)
     }
 
     fun connectWifi(device: TvDevice.WifiTv, forcePair: Boolean = false) {
@@ -919,7 +980,6 @@ class RemoteRepository(context: Context) {
         wifiPcClient.disconnectTvCompanion()
         phoneShareServer.disconnectPeer()
         smartBulbClient.disconnect()
-        googleHomeClient.disconnectSession()
         connectedBrandId.value = null
         irActive.value = false
         statusBanner.value = "Disconnected from all devices."
@@ -1011,6 +1071,19 @@ class RemoteRepository(context: Context) {
     fun downloadFileFromTv(fileName: String) {
         haptics.click()
         wifiPcClient.downloadFileFromTv(appContext, fileName) { msg -> statusBanner.value = msg }
+    }
+
+    fun browseTvStorage(path: String = "") {
+        wifiPcClient.browseTvStorage(path) { err -> statusBanner.value = err }
+    }
+
+    fun loadTvInstalledApps() {
+        wifiPcClient.loadTvInstalledApps { err -> statusBanner.value = err }
+    }
+
+    fun downloadTvEntries(entries: List<TvBrowseEntry>) {
+        haptics.click()
+        wifiPcClient.downloadTvEntries(appContext, entries) { msg -> statusBanner.value = msg }
     }
 
     fun pauseTvTransfer() {

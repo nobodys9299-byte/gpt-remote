@@ -69,6 +69,16 @@ data class SharedPcFile(
     val modifiedMs: Long
 )
 
+data class TvBrowseEntry(
+    val name: String,
+    val remotePath: String,
+    val isDir: Boolean,
+    val sizeBytes: Long,
+    val modifiedMs: Long = 0L,
+    val isApk: Boolean = false,
+    val packageName: String = ""
+)
+
 /**
  * Client for controlling a Windows / macOS / Linux PC over Wi-Fi, plus live PC screen mirroring
  * and two-way file sharing via GPT Remote PC companion.
@@ -116,6 +126,18 @@ class WifiPcRemoteClient {
 
     private val _tvSharedFiles = MutableStateFlow<List<SharedPcFile>>(emptyList())
     val tvSharedFiles: StateFlow<List<SharedPcFile>> = _tvSharedFiles.asStateFlow()
+
+    private val _tvBrowsePath = MutableStateFlow("")
+    val tvBrowsePath: StateFlow<String> = _tvBrowsePath.asStateFlow()
+
+    private val _tvBrowseEntries = MutableStateFlow<List<TvBrowseEntry>>(emptyList())
+    val tvBrowseEntries: StateFlow<List<TvBrowseEntry>> = _tvBrowseEntries.asStateFlow()
+
+    private val _tvInstalledApps = MutableStateFlow<List<TvBrowseEntry>>(emptyList())
+    val tvInstalledApps: StateFlow<List<TvBrowseEntry>> = _tvInstalledApps.asStateFlow()
+
+    private val _isBrowsingTv = MutableStateFlow(false)
+    val isBrowsingTv: StateFlow<Boolean> = _isBrowsingTv.asStateFlow()
 
     private val _tvTransferProgress = MutableStateFlow<TransferProgress?>(null)
     val tvTransferProgress: StateFlow<TransferProgress?> = _tvTransferProgress.asStateFlow()
@@ -166,7 +188,8 @@ class WifiPcRemoteClient {
         val authToken: String,
         val fileName: String,
         val partFile: File,
-        val totalBytes: Long
+        val totalBytes: Long,
+        val queryOverride: String? = null
     )
 
     private val pcPausedFlag = AtomicBoolean(false)
@@ -1001,6 +1024,138 @@ class WifiPcRemoteClient {
         )
     }
 
+    fun browseTvStorage(path: String = "", onError: (String) -> Unit = {}) {
+        val tv = _connectedTvCompanion.value ?: return
+        CoroutineScope(Dispatchers.IO).launch {
+            _isBrowsingTv.value = true
+            runCatching {
+                val q = URLEncoder.encode(path, "UTF-8")
+                val conn = (URL("http://${tv.host}:$FILE_HTTP_PORT/browse?path=$q").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 4500
+                    readTimeout = 6000
+                    if (tv.osName.isNotBlank()) setRequestProperty("X-Auth-Token", tv.osName)
+                }
+                if (conn.responseCode !in 200..299) throw IllegalStateException("HTTP ${conn.responseCode}")
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+                val obj = JSONObject(body)
+                val curPath = obj.optString("path", path)
+                val arr = obj.getJSONArray("entries")
+                val entries = buildList {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.getJSONObject(i)
+                        add(
+                            TvBrowseEntry(
+                                name = item.getString("name"),
+                                remotePath = item.optString("path", item.getString("name")),
+                                isDir = item.optBoolean("is_dir", false),
+                                sizeBytes = item.optLong("size", 0L),
+                                modifiedMs = item.optLong("mtime", 0L),
+                                isApk = item.optString("name").lowercase().endsWith(".apk")
+                            )
+                        )
+                    }
+                }
+                curPath to entries
+            }.onSuccess { (curPath, entries) ->
+                _tvBrowsePath.value = curPath
+                _tvBrowseEntries.value = entries
+                _isBrowsingTv.value = false
+            }.onFailure { err ->
+                _isBrowsingTv.value = false
+                onError(err.message ?: "Could not browse TV storage")
+            }
+        }
+    }
+
+    fun loadTvInstalledApps(onError: (String) -> Unit = {}) {
+        val tv = _connectedTvCompanion.value ?: return
+        CoroutineScope(Dispatchers.IO).launch {
+            _isBrowsingTv.value = true
+            runCatching {
+                val conn = (URL("http://${tv.host}:$FILE_HTTP_PORT/tv-apps").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 4500
+                    readTimeout = 8000
+                    if (tv.osName.isNotBlank()) setRequestProperty("X-Auth-Token", tv.osName)
+                }
+                if (conn.responseCode !in 200..299) throw IllegalStateException("HTTP ${conn.responseCode}")
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+                val arr = JSONObject(body).getJSONArray("apps")
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.getJSONObject(i)
+                        val pkg = item.optString("package", "")
+                        val label = item.optString("name", pkg)
+                        val apkName = "${label.replace(Regex("[\\\\/:*?\"<>|]"), "_")}.apk"
+                        add(
+                            TvBrowseEntry(
+                                name = apkName,
+                                remotePath = item.optString("path", ""),
+                                isDir = false,
+                                sizeBytes = item.optLong("size", 0L),
+                                isApk = true,
+                                packageName = pkg
+                            )
+                        )
+                    }
+                }
+            }.onSuccess { apps ->
+                _tvInstalledApps.value = apps
+                _isBrowsingTv.value = false
+            }.onFailure { err ->
+                _isBrowsingTv.value = false
+                onError(err.message ?: "Could not load TV apps")
+            }
+        }
+    }
+
+    fun downloadTvEntries(context: Context, entries: List<TvBrowseEntry>, onComplete: (String) -> Unit) {
+        val tv = _connectedTvCompanion.value
+        if (tv == null) {
+            onComplete("Connect to GPT Remote TV first.")
+            return
+        }
+        val files = entries.filter { !it.isDir }
+        if (files.isEmpty()) return
+        tvPausedFlag.set(false)
+        tvCancelledFlag.set(false)
+        tvPausedDownload = null
+        CoroutineScope(Dispatchers.IO).launch {
+            var count = 0
+            for (entry in files) {
+                if (tvCancelledFlag.get()) break
+                val qParam = if (entry.packageName.isNotBlank()) {
+                    "pkg=${URLEncoder.encode(entry.packageName, "UTF-8")}"
+                } else {
+                    "path=${URLEncoder.encode(entry.remotePath, "UTF-8")}"
+                }
+                val partFile = File(context.cacheDir, "tv_dl_${System.nanoTime()}.gptpart")
+                val spec = PendingDownloadSpec(
+                    isTv = true,
+                    host = tv.host,
+                    authToken = tv.osName,
+                    fileName = entry.name,
+                    partFile = partFile,
+                    totalBytes = entry.sizeBytes,
+                    queryOverride = qParam
+                )
+                downloadSingleSync(context, spec, onComplete)
+                count++
+            }
+            if (count > 1) {
+                onComplete("Downloaded $count item(s) to ${DownloadLocationManager.getDisplayLabel(context)}")
+            }
+        }
+    }
+
+    private suspend fun downloadSingleSync(context: Context, spec: PendingDownloadSpec, onComplete: (String) -> Unit) {
+        startDownloadJob(context, spec, onComplete)
+        while (tvTransferJob?.isActive == true) {
+            delay(150L)
+        }
+    }
+
     private fun startUploadJob(context: Context, spec: PendingUploadSpec, onComplete: (String) -> Unit) {
         val progressFlow = if (spec.isTv) _tvTransferProgress else _transferProgress
         val queueFlow = if (spec.isTv) _tvTransferQueue else _pcTransferQueue
@@ -1315,8 +1470,8 @@ class WifiPcRemoteClient {
             val sid = spec.partFile.nameWithoutExtension
             if (spec.isTv) activeTvSessionId = sid else activePcSessionId = sid
             try {
-                val encoded = URLEncoder.encode(spec.fileName, "UTF-8")
-                val conn = (URL("http://${spec.host}:$FILE_HTTP_PORT/download?name=$encoded").openConnection() as HttpURLConnection).apply {
+                val query = spec.queryOverride ?: "name=${URLEncoder.encode(spec.fileName, "UTF-8")}"
+                val conn = (URL("http://${spec.host}:$FILE_HTTP_PORT/download?$query").openConnection() as HttpURLConnection).apply {
                     connectTimeout = 5000
                     readTimeout = 3_600_000
                     if (spec.authToken.isNotBlank()) setRequestProperty("X-Auth-Token", spec.authToken)
@@ -1401,7 +1556,7 @@ class WifiPcRemoteClient {
                 )
                 if (spec.isTv) appendTvHistory(item) else appendPcHistory(item)
                 val fromLabel = if (spec.isTv) "TV" else "PC"
-                onComplete("Saved '${spec.fileName}' from $fromLabel to Downloads/GptRemote.")
+                onComplete("Saved '${spec.fileName}' from $fromLabel to ${DownloadLocationManager.getDisplayLabel(context)}.")
                 delay(1200)
                 progressFlow.value = null
             } catch (e: Exception) {
@@ -1461,49 +1616,8 @@ class WifiPcRemoteClient {
         if (spec.isTv) tvTransferJob = job else pcTransferJob = job
     }
 
-    private fun savePartFileToDownloads(context: Context, fileName: String, partFile: File): String? {
-        val buf = ByteArray(TRANSFER_BUF)
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/GptRemote")
-            }
-            val resolver = context.contentResolver
-            val outUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("Could not create Download entry")
-            partFile.inputStream().use { inp ->
-                resolver.openOutputStream(outUri)?.use { out ->
-                    while (true) {
-                        val n = inp.read(buf)
-                        if (n <= 0) break
-                        out.write(buf, 0, n)
-                    }
-                }
-            }
-            outUri.toString()
-        } else {
-            @Suppress("DEPRECATION")
-            val dir = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                "GptRemote"
-            ).apply { mkdirs() }
-            val outFile = File(dir, fileName)
-            if (!partFile.renameTo(outFile)) {
-                partFile.inputStream().use { inp ->
-                    FileOutputStream(outFile).use { out ->
-                        while (true) {
-                            val n = inp.read(buf)
-                            if (n <= 0) break
-                            out.write(buf, 0, n)
-                        }
-                    }
-                }
-            }
-            runCatching {
-                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile).toString()
-            }.getOrNull()
-        }
-    }
+    private fun savePartFileToDownloads(context: Context, fileName: String, partFile: File): String? =
+        DownloadLocationManager.savePartFile(context, fileName, partFile)
 
     private fun skipInputBytes(inp: InputStream, bytesToSkip: Long) {
         var remaining = bytesToSkip

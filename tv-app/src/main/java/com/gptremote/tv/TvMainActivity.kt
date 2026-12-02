@@ -12,6 +12,7 @@ import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.provider.Settings
 import android.util.LruCache
 import android.webkit.MimeTypeMap
@@ -24,6 +25,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -84,6 +87,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.google.zxing.BarcodeFormat
@@ -100,18 +104,38 @@ import java.util.Locale
 class TvMainActivity : ComponentActivity() {
 
     private val notifPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission(),
+        ActivityResultContracts.RequestMultiplePermissions(),
     ) { }
+
+    private val treePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            TvCompanionService.setCustomFolderUri(this, uri)
+            Toast.makeText(this, "TV download folder updated", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ContextCompat.startForegroundService(this, Intent(this, TvCompanionService::class.java))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        val permsToAsk = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+                add(Manifest.permission.READ_MEDIA_IMAGES)
+                add(Manifest.permission.READ_MEDIA_VIDEO)
+                add(Manifest.permission.READ_MEDIA_AUDIO)
+            } else {
+                add(Manifest.permission.READ_EXTERNAL_STORAGE)
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                }
             }
+        }.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (permsToAsk.isNotEmpty()) {
+            notifPermissionLauncher.launch(permsToAsk.toTypedArray())
         }
 
         setContent {
@@ -123,9 +147,52 @@ class TvMainActivity : ComponentActivity() {
                 )
             ) {
                 val uiState by TvCompanionState.uiState.collectAsState()
+                var showFolderPicker by remember { mutableStateOf(false) }
+
+                if (showFolderPicker) {
+                    TvFolderPickerDialog(
+                        currentLabel = uiState.downloadLocationLabel,
+                        onSelectPreset = { dir, label ->
+                            TvCompanionService.setCustomFolderPreset(this@TvMainActivity, dir, label)
+                            showFolderPicker = false
+                        },
+                        onBrowseSystemFolder = {
+                            showFolderPicker = false
+                            runCatching { treePickerLauncher.launch(null) }.onFailure {
+                                Toast.makeText(
+                                    this@TvMainActivity,
+                                    "TV system folder browser is unavailable; choose a preset folder instead.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        },
+                        onResetDefault = {
+                            TvCompanionService.resetDownloadLocation(this@TvMainActivity)
+                            showFolderPicker = false
+                        },
+                        onDismiss = { showFolderPicker = false },
+                    )
+                }
+
                 TvDashboardScreen(
                     uiState = uiState,
                     onOpenFile = ::openReceivedFile,
+                    onChangeDownloadFolder = { showFolderPicker = true },
+                    onGrantAllFilesAccess = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            runCatching {
+                                startActivity(
+                                    Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                                        data = Uri.parse("package:$packageName")
+                                    }
+                                )
+                            }.onFailure {
+                                runCatching {
+                                    startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                                }
+                            }
+                        }
+                    },
                 )
             }
         }
@@ -184,9 +251,87 @@ class TvMainActivity : ComponentActivity() {
 }
 
 @Composable
+private fun TvFolderPickerDialog(
+    currentLabel: String,
+    onSelectPreset: (File, String) -> Unit,
+    onBrowseSystemFolder: () -> Unit,
+    onResetDefault: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val presets = remember { TvCompanionService.getPresetFolders(context) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = Color(0xFF0F172A),
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.dp, Color(0xFF334155)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("TV Download Location", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                Text("Current: $currentLabel", color = Color(0xFF38BDF8), fontSize = 13.sp)
+
+                presets.forEach { (label, dir) ->
+                    val active = currentLabel == label
+                    Button(
+                        onClick = { onSelectPreset(dir, label) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (active) Color(0xFF0EA5E9) else Color(0xFF1E293B),
+                            contentColor = Color.White,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(label, fontWeight = FontWeight.SemiBold)
+                            if (active) Text("ACTIVE", color = Color(0xFFBBF7D0), fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = onBrowseSystemFolder,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("Custom Folder", fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onResetDefault,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("Default", fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("Close", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun TvDashboardScreen(
     uiState: TvCompanionUiState,
     onOpenFile: (TvReceivedFile) -> Unit,
+    onChangeDownloadFolder: () -> Unit,
+    onGrantAllFilesAccess: () -> Unit,
 ) {
     var showQr by remember { mutableStateOf(true) }
     var castDismissedAt by remember { mutableLongStateOf(0L) }
@@ -254,35 +399,35 @@ private fun TvDashboardScreen(
                     colors = listOf(Color(0xFF090D16), Color(0xFF0F172A), Color(0xFF0B1120)),
                 )
             )
-            .padding(28.dp),
+            .padding(20.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxSize(),
-            horizontalArrangement = Arrangement.spacedBy(24.dp),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            // Left panel: Identity, Wi-Fi IP, Pair Code, QR Code
+            // Left panel: Identity, Highlighted Wi-Fi IP + Pair Code + Instructions, Large QR Code
             Column(
                 modifier = Modifier
-                    .weight(0.42f)
+                    .weight(0.43f)
                     .fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Surface(
                     color = Color(0xFF131D33),
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(18.dp),
                     border = BorderStroke(1.dp, Color(0xFF1E293B)),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(18.dp),
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(54.dp)
-                                .clip(RoundedCornerShape(16.dp))
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(
                                     Brush.linearGradient(
                                         listOf(Color(0xFF06B6D4), Color(0xFF2563EB)),
@@ -294,20 +439,20 @@ private fun TvDashboardScreen(
                                 Icons.Rounded.Tv,
                                 contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(30.dp),
+                                modifier = Modifier.size(24.dp),
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 "GPT Remote TV",
                                 color = Color.White,
-                                fontSize = 22.sp,
+                                fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
                                 uiState.deviceName,
                                 color = Color(0xFF94A3B8),
-                                fontSize = 14.sp,
+                                fontSize = 13.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -315,19 +460,21 @@ private fun TvDashboardScreen(
                     }
                 }
 
+                // Highlighted Wi-Fi IP & Pair Code + Built-in Instructions
                 Surface(
-                    color = Color(0xFF131D33),
-                    shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                    color = Color(0xFF0F253D),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.5.dp, Color(0xFF22D3EE).copy(alpha = 0.7f)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
                                 Icons.Rounded.Wifi,
@@ -338,30 +485,57 @@ private fun TvDashboardScreen(
                             Text(
                                 if (uiState.localIps.isEmpty()) "Waiting for Wi-Fi IP..."
                                 else "Wi-Fi IP: ${uiState.localIps.joinToString(", ")}",
-                                color = Color.White,
-                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF67E8F9),
+                                fontWeight = FontWeight.ExtraBold,
                                 fontSize = 15.sp,
                             )
                         }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFFF59E0B).copy(alpha = 0.22f))
+                                    .border(1.dp, Color(0xFFFBBF24), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 10.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    "PAIR CODE: ${uiState.pairCode}",
+                                    color = Color(0xFFFDE68A),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                            }
+                            Text(
+                                "HTTP ${TvCompanionService.HTTP_PORT}",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                         Text(
-                            "Pair Code: ${uiState.pairCode}  •  HTTP ${TvCompanionService.HTTP_PORT}",
-                            color = Color(0xFF38BDF8),
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
+                            "PC: Open Connect TV -> enter TV IP & Pair Code.  Phone: Scan QR in Phone / TV Share.",
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
                         )
                         if (uiState.connectedPhone != null) {
                             Text(
-                                "Last Phone: ${uiState.connectedPhone}",
+                                "Last Connected: ${uiState.connectedPhone}",
                                 color = Color(0xFF4ADE80),
-                                fontSize = 13.sp,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
                             )
                         }
                     }
                 }
 
+                // Larger TV QR Code Card
                 Surface(
                     color = Color(0xFF131D33),
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(18.dp),
                     border = BorderStroke(1.dp, Color(0xFF1E293B)),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -370,26 +544,39 @@ private fun TvDashboardScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(16.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Button(
-                            onClick = { showQr = !showQr },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF1E293B),
-                                contentColor = Color(0xFF22D3EE),
-                            ),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Rounded.QrCode2, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (showQr) "Hide TV QR Code" else "Show TV QR Code")
+                            Text(
+                                "Scan TV QR Code",
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Button(
+                                onClick = { showQr = !showQr },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF1E293B),
+                                    contentColor = Color(0xFF22D3EE),
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (showQr) "Hide QR" else "Show QR", fontSize = 12.sp)
+                            }
                         }
 
                         if (qrBitmap != null) {
                             Box(
                                 modifier = Modifier
-                                    .size(190.dp)
+                                    .size(235.dp)
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(Color.White)
                                     .padding(10.dp),
@@ -400,14 +587,9 @@ private fun TvDashboardScreen(
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
-                            Text(
-                                "Scan in Phone App -> Smart TV -> File Share / Cast",
-                                color = Color(0xFF94A3B8),
-                                fontSize = 12.sp,
-                            )
                         } else {
                             Text(
-                                "QR Hidden • Phone on same Wi-Fi auto-discovers this TV.",
+                                "QR Hidden • Phone/PC on same Wi-Fi auto-discovers this TV.",
                                 color = Color(0xFF94A3B8),
                                 fontSize = 13.sp,
                             )
@@ -416,13 +598,63 @@ private fun TvDashboardScreen(
                 }
             }
 
-            // Right panel: Transfer Progress + Speed + Received Files & APKs (D-Pad Click to Open / Install)
+            // Right panel: Download Location + Transfer Progress + Received Files & APKs
             Column(
                 modifier = Modifier
-                    .weight(0.58f)
+                    .weight(0.57f)
                     .fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                Surface(
+                    color = Color(0xFF131D33),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Rounded.FolderOpen,
+                            contentDescription = null,
+                            tint = Color(0xFFFF8C00),
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Download Location", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                            Text(
+                                uiState.downloadLocationLabel,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+                            OutlinedButton(
+                                onClick = onGrantAllFilesAccess,
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text("Storage Access", color = Color(0xFFFBBF24), fontSize = 11.sp)
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = onChangeDownloadFolder,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = Color(0xFF1E293B),
+                                contentColor = Color(0xFF22D3EE),
+                            ),
+                        ) {
+                            Text("Change Folder", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
                 val tp = uiState.transferProgress
                 if (tp != null) {
                     val pct = if (tp.totalBytes > 0L) {
